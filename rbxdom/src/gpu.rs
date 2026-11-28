@@ -165,19 +165,19 @@ fn build_pipes(
         wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 12, shader_location: 1 },
     ];
     let part_buffers = [
-        wgpu::VertexBufferLayout { array_stride: VERTEX_STRIDE, step_mode: wgpu::VertexStepMode::Vertex, attributes: &vattrs },
-        wgpu::VertexBufferLayout { array_stride: INSTANCE_STRIDE, step_mode: wgpu::VertexStepMode::Instance, attributes: &iattrs },
+        Some(wgpu::VertexBufferLayout { array_stride: VERTEX_STRIDE, step_mode: wgpu::VertexStepMode::Vertex, attributes: &vattrs }),
+        Some(wgpu::VertexBufferLayout { array_stride: INSTANCE_STRIDE, step_mode: wgpu::VertexStepMode::Instance, attributes: &iattrs }),
     ];
-    let water_buffers = [wgpu::VertexBufferLayout {
+    let water_buffers = [Some(wgpu::VertexBufferLayout {
         array_stride: VERTEX_STRIDE,
         step_mode: wgpu::VertexStepMode::Vertex,
         attributes: &water_attrs,
-    }];
-    let line_buffers = [wgpu::VertexBufferLayout {
+    })];
+    let line_buffers = [Some(wgpu::VertexBufferLayout {
         array_stride: (LINE_FLOATS * 4) as u64,
         step_mode: wgpu::VertexStepMode::Vertex,
         attributes: &line_attrs,
-    }];
+    })];
     let depth_state = |write: bool, compare: CompareFunction, bias: wgpu::DepthBiasState| wgpu::DepthStencilState {
         format: DEPTH,
         depth_write_enabled: Some(write),
@@ -188,7 +188,7 @@ fn build_pipes(
     let mk = |label: &str,
               vs: &str,
               fs: Option<&str>,
-              buffers: &[wgpu::VertexBufferLayout],
+              buffers: &[Option<wgpu::VertexBufferLayout>],
               topology: wgpu::PrimitiveTopology,
               cull: Option<wgpu::Face>,
               depth: wgpu::DepthStencilState,
@@ -280,6 +280,7 @@ pub fn init(window: NativeWindow, width: u32, height: u32) -> Result<String, Str
     let config = SurfaceConfiguration {
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         format,
+        color_space: wgpu::SurfaceColorSpace::Auto,
         width: width.max(1),
         height: height.max(1),
         present_mode: wgpu::PresentMode::Fifo,
@@ -667,7 +668,7 @@ pub fn frame(f: &FrameIn) -> bool {
         draw_runs(&mut pass, &overlay);
     }
     g.queue.submit(Some(enc.finish()));
-    tex.present();
+    g.queue.present(tex);
     true
 }
 
