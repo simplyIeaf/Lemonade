@@ -60,11 +60,15 @@ data class Theme(
 /** Studio settings (File → Studio Settings), persisted in shared preferences. */
 object Settings {
     private var prefs: SharedPreferences? = null
+    var activeRenderer = "wgpu"
+        private set
     val listeners = CopyOnWriteArrayList<() -> Unit>()
 
     fun init(ctx: Context) {
-        if (prefs == null) prefs = ctx.applicationContext.getSharedPreferences("studio_settings", Context.MODE_PRIVATE)
+        val first = prefs == null
+        if (first) prefs = ctx.applicationContext.getSharedPreferences("studio_settings", Context.MODE_PRIVATE)
         val sp = prefs!!
+        if (first) activeRenderer = sp.getString("renderer", "wgpu") ?: "wgpu"
         if (sp.getInt("defaultsVersion", 0) < 1) {
             sp.edit().putString("movementMode", "Thumbstick").putString("cameraMode", "Classic").putString("renderDist", "Medium")
                 .putBoolean("postFx", true).putBoolean("terrainDetail", true).putInt("defaultsVersion", 1).apply()
@@ -89,6 +93,10 @@ object Settings {
     val theme: Theme get() = allThemes().firstOrNull { it.name == themeName } ?: Theme.DARK
 
     // ---------------------------------------------------------------- graphics
+    var renderer: String
+        get() = s("renderer", "wgpu")
+        set(v) { p().edit().putString("renderer", v).apply() }
+
     /** Lighting post effects (Bloom, Blur, ColorCorrection, SunRays) when a place has them. */
     var postEffects: Boolean
         get() = b("postFx", true)

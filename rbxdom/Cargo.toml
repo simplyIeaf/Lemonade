@@ -1,10 +1,10 @@
 [package]
-name = "lemonade_rbxdom"
+name = "rbxdom"
 version = "0.1.0"
 edition = "2021"
 
 [lib]
-name = "lemonade_rbxdom"
+name = "rbxdom"
 crate-type = ["cdylib"]
 
 [dependencies]
@@ -12,10 +12,14 @@ jni = "0.21"
 rbx_binary = "3"
 rbx_reflection = "7"
 rbx_reflection_database = "3"
+wgpu = { version = "30", default-features = false, features = ["vulkan", "gles", "wgsl"] }
+ndk = { version = "0.9", features = ["api-level-24"] }
+raw-window-handle = "0.6"
+pollster = "0.4"
 
 [profile.release]
-opt-level = "z"
-lto = true
+opt-level = 3
+lto = "thin"
 codegen-units = 1
 panic = "unwind"
 strip = true

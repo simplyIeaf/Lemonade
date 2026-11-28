@@ -38,7 +38,10 @@ class MeshBuilder(private val center: Vector3 = Vector3.ZERO) {
 }
 
 object Meshes {
+    @Volatile var cpuOnly = false
+
     fun upload(arr: FloatArray, stride: Int, mode: Int, cpu: FloatArray? = null): Mesh {
+        if (cpuOnly) return Mesh(0, arr.size / stride, mode, stride, cpu ?: arr)
         val buf = ByteBuffer.allocateDirect(arr.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
         buf.put(arr).position(0)
         val ids = IntArray(1)

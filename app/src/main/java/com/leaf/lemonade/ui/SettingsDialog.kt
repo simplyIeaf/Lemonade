@@ -74,6 +74,9 @@ object SettingsDialog {
                 }
                 "Viewport" -> {
                     table.section("General")
+                    val renderers = listOf("wgpu", "OpenGL ES 3.0")
+                    table.choice("Renderer", renderers, null, if (Settings.renderer == "wgpu") 0 else 1,
+                        "Graphics backend for the editor and playtesting. wgpu uses Vulkan (or OpenGL ES as a fallback). The change applies the next time you close and reopen the app.") { Settings.renderer = if (it == 0) "wgpu" else "gles" }
                     table.toggle("Show FPS", null, Settings.showFps) { Settings.showFps = it }
                     table.toggle("Lighting effects", "Bloom, blur, color correction and sun rays from Lighting (turn off if playtests are slow)", Settings.postEffects) { Settings.postEffects = it }
                     table.toggle("Terrain detail", "Textured-looking smooth terrain instead of flat colors (turn off on slow phones)", Settings.terrainDetail) { Settings.terrainDetail = it }

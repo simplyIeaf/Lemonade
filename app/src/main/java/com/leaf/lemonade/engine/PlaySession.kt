@@ -124,6 +124,30 @@ class PlaySession(val studio: Studio, val dm: DataModel) : TreeListener {
     private val bigParts = ArrayList<Instance>()
     private var physicsDirty = true
     private var writing = false
+
+    private class Npc(val hum: Instance, val model: Instance, val root: Instance) {
+        var pos = Vector3.ZERO
+        var vel = Vector3.ZERO
+        var yaw = 0f
+        var grounded = false
+        var graceUntil = 0.0
+        var state = "Running"
+        var target: Vector3? = null
+        var targetAge = 0f
+        var dir: Vector3? = null
+        var jump = false
+        var moveDir = Vector3.ZERO
+        var wasMoving = false
+        var lastCf: CFrame? = null
+        var parts: List<Instance> = emptyList()
+        var below = 3f
+        var above = 1.5f
+        var halfW = 1f
+        var halfD = 0.5f
+    }
+
+    private val npcs = IdentityHashMap<Instance, Npc>()
+    private val npcParts = Collections.newSetFromMap(IdentityHashMap<Instance, Boolean>())
     private val touching = IdentityHashMap<Instance, MutableSet<Instance>>()
     private val startedScripts = Collections.newSetFromMap(IdentityHashMap<Instance, Boolean>())
     private val CELL = 32f
@@ -1660,6 +1684,8 @@ class PlaySession(val studio: Studio, val dm: DataModel) : TreeListener {
         val ws = dm.workspace
         val all = studio.renderParts()
         val wsAll = ws.descendants()
+        scanNpcs(wsAll)
+        physicsDirty = false
         prompts = ArrayList(wsAll.filter { it.className == "ProximityPrompt" })
         // Assemblies are parts joined by welds/motors/snaps (like Roblox), not whole models: an
         // unwelded unanchored part in a model is its own body; anything welded to an anchored
@@ -1669,7 +1695,7 @@ class PlaySession(val studio: Studio, val dm: DataModel) : TreeListener {
         fun union(a: Instance, b: Instance) { val ra = find(a); val rb = find(b); if (ra !== rb) parent[ra] = rb }
         val simulated = Collections.newSetFromMap(IdentityHashMap<Instance, Boolean>())
         for (p in all) {
-            if (isCharacterPart(p) || p.className == "Terrain") continue
+            if (isCharacterPart(p) || p.className == "Terrain" || p in npcParts) continue
             if (equipped != null && p.isDescendantOf(equipped!!)) continue
             simulated.add(p)
         }
@@ -1697,6 +1723,7 @@ class PlaySession(val studio: Studio, val dm: DataModel) : TreeListener {
             bodies.add(b)
             for (p in parts) bodyOf[p] = b
         }
+        statics.addAll(npcParts)
         for (p in statics) insertGrid(p)
         movers.clear()
         for (d in wsAll) if (d.className in MOVER_CLASSES && d["Enabled"] != false) movers.add(d)
@@ -2061,6 +2088,7 @@ class PlaySession(val studio: Studio, val dm: DataModel) : TreeListener {
         val t2 = System.nanoTime()
         if (physicsDirty) rebuildPhysics()
         if (avatarApplied != Avatar.version) lateAvatar()
+        stepNpcs(dt)
         stepScriptTracks(dt)
         stepCharacter(dt)
         val t3 = System.nanoTime()
@@ -2491,11 +2519,203 @@ class PlaySession(val studio: Studio, val dm: DataModel) : TreeListener {
         bodyOf[p]?.let { it.vel = v; it.sleeping = false; it.restTime = 0f }
     }
 
-    fun moveDirection(h: Instance): Vector3 = if (h === humanoid) lastDir else Vector3.ZERO
-    fun isGrounded(h: Instance) = h === humanoid && grounded
-    fun jump(h: Instance) { if (h === humanoid) jumpRequested = true }
-    fun moveTo(h: Instance, target: Vector3) { if (h === humanoid) moveToTarget = target }
-    fun scriptMove(h: Instance, dir: Vector3) { if (h === humanoid) scriptMoveDir = dir }
+    fun moveDirection(h: Instance): Vector3 = if (h === humanoid) lastDir else npcFor(h)?.moveDir ?: Vector3.ZERO
+    fun isGrounded(h: Instance) = if (h === humanoid) grounded else npcFor(h)?.grounded ?: false
+    fun jump(h: Instance) { if (h === humanoid) jumpRequested = true else npcFor(h)?.jump = true }
+    fun moveTo(h: Instance, target: Vector3) {
+        if (h === humanoid) moveToTarget = target
+        else npcFor(h)?.let { it.target = target; it.targetAge = 0f }
+    }
+    fun scriptMove(h: Instance, dir: Vector3) {
+        if (h === humanoid) scriptMoveDir = dir
+        else npcFor(h)?.let { it.dir = if (dir.magnitude > 0.01f) dir else null }
+    }
+
+    private fun npcFor(h: Instance): Npc? {
+        npcs[h]?.let { return it }
+        if (h === humanoid || h.className != "Humanoid" || !inWorkspace(h)) return null
+        val model = h.parent ?: return null
+        if (character != null && (model === character || model.isDescendantOf(character!!))) return null
+        val root = model.findFirstChild("HumanoidRootPart")?.takeIf { it.isA("BasePart") } ?: return null
+        if (root["Anchored"] == true) return null
+        if (((h["Health_XML"] ?: h["Health"]) as? Number)?.toFloat()?.let { it <= 0f } == true) return null
+        val n = Npc(h, model, root)
+        val cf = PartData.cframe(root)
+        n.pos = cf.position
+        n.lastCf = cf
+        val lv = cf.lookVector
+        n.yaw = atan2(-lv.x, -lv.z)
+        n.parts = model.descendants().filter { it.isA("BasePart") }
+        var lo = n.pos.y; var hi = n.pos.y
+        for (p in n.parts) { val (a, b) = Geometry.partAabb(p); lo = minOf(lo, a.y); hi = maxOf(hi, b.y) }
+        n.below = (n.pos.y - lo).coerceAtLeast(0.5f)
+        n.above = (hi - n.pos.y).coerceAtLeast(0.5f)
+        val rs = PartData.size(root)
+        n.halfW = (rs.x / 2f).coerceAtLeast(0.3f)
+        n.halfD = (rs.z / 2f).coerceAtLeast(0.3f)
+        npcs[h] = n
+        npcParts.addAll(n.parts)
+        physicsDirty = true
+        return n
+    }
+
+    private fun scanNpcs(wsAll: List<Instance>) {
+        for (d in wsAll) if (d.className == "Humanoid") npcFor(d)
+        val gone = npcs.values.filter { n -> n.hum.parent == null || !inWorkspace(n.root) }
+        for (n in gone) dropNpc(n)
+    }
+
+    private fun dropNpc(n: Npc) {
+        npcs.remove(n.hum)
+        npcParts.removeAll(n.parts.toSet())
+        physicsDirty = true
+    }
+
+    private fun setNpcState(n: Npc, name: String, value: Int) {
+        if (n.state == name) return
+        val old = Enums.types["HumanoidStateType"]?.get(n.state) ?: 8
+        rt.fire(n.hum, "StateChanged", LuaTypes.wrap(EnumItemV("HumanoidStateType", n.state, old)), LuaTypes.wrap(EnumItemV("HumanoidStateType", name, value)))
+        n.state = name
+    }
+
+    private fun npcShape(n: Npc, c: Vector3, halfY: Float): Triple<com.leaf.lemonade.engine.ConvexShape, Vector3, Vector3> {
+        val yaw = n.yaw
+        val r = Vector3(cos(yaw), 0f, -sin(yaw)); val f = Vector3(-sin(yaw), 0f, -cos(yaw))
+        val verts = ArrayList<Vector3>(8)
+        for (sx in intArrayOf(-1, 1)) for (sy in intArrayOf(-1, 1)) for (sz in intArrayOf(-1, 1))
+            verts.add(c + r * (sx * n.halfW) + Vector3(0f, sy * halfY, 0f) + f * (sz * n.halfD))
+        val axes = listOf(r, Vector3.Y, f)
+        val ext = Vector3(abs(r.x) * n.halfW + abs(f.x) * n.halfD, halfY, abs(r.z) * n.halfW + abs(f.z) * n.halfD)
+        return Triple(com.leaf.lemonade.engine.ConvexShape(verts, axes, axes), c - ext, c + ext)
+    }
+
+    private fun stepNpcs(dt: Float) {
+        if (npcs.isEmpty()) return
+        val g = gravity
+        for (n in npcs.values.toList()) {
+            val hum = n.hum
+            if (hum.parent == null || !inWorkspace(n.root) || n.root["Anchored"] == true || ((hum["Health_XML"] ?: hum["Health"]) as? Number)?.toFloat()?.let { it <= 0f } == true) { dropNpc(n); continue }
+            val cur = PartData.cframe(n.root)
+            val lc = n.lastCf
+            if (lc != null && cur != lc) { n.pos = cur.position; n.vel = Vector3.ZERO }
+
+            val walk = (hum["WalkSpeed"] as? Number)?.toFloat() ?: 16f
+            val jumpPower = (if (hum["UseJumpPower"] == false) (sqrt(2f * g * ((hum["JumpHeight"] as? Number)?.toFloat() ?: 7.2f)) / 1.06f).coerceIn(0f, 1000f)
+            else (hum["JumpPower"] as? Number)?.toFloat() ?: 50f) * 1.06f
+            val platform = hum["PlatformStand"] == true || hum["Sit"] == true
+
+            var dir = n.dir?.let { Vector3(it.x, 0f, it.z).let { v -> if (v.magnitude > 1f) v.unit else v } } ?: Vector3.ZERO
+            n.target?.let { t ->
+                n.targetAge += dt
+                val d = Vector3(t.x - n.pos.x, 0f, t.z - n.pos.z)
+                if (d.magnitude < 1.2f) {
+                    n.target = null
+                    rt.fire(hum, "MoveToFinished", LuaValue.TRUE)
+                } else if (n.targetAge > 8f) {
+                    n.target = null
+                    rt.fire(hum, "MoveToFinished", LuaValue.FALSE)
+                } else if (dir.magnitude < 0.05f) dir = d.unit
+            }
+            if (platform) dir = Vector3.ZERO
+            n.moveDir = dir
+
+            if (hum["AutoRotate"] != false && dir.magnitude > 0.05f) {
+                val want = atan2(-dir.x, -dir.z)
+                val delta = wrapAngle(want - n.yaw)
+                val step = 14f * dt
+                n.yaw += delta.coerceIn(-step, step)
+            }
+
+            var vx = n.vel.x; var vz = n.vel.z; var vy = n.vel.y
+            if (n.grounded) { vx = dir.x * walk; vz = dir.z * walk }
+            else {
+                val ax = (dir.x * walk - vx) * 4f * dt; val az = (dir.z * walk - vz) * 4f * dt
+                vx += ax; vz += az
+            }
+            if (n.jump) {
+                n.jump = false
+                if (n.grounded && !platform) { vy = jumpPower; n.grounded = false; n.graceUntil = 0.0; setNpcState(n, "Jumping", 3) }
+            }
+            if (!n.grounded || vy > 0f) vy -= g * dt
+            vy = vy.coerceAtLeast(-200f)
+            n.vel = Vector3(vx, vy, vz)
+            n.pos += n.vel * dt
+
+            var onFloor = false
+            repeat(3) {
+                val c = Vector3(n.pos.x, n.pos.y + (n.above - n.below) / 2f, n.pos.z)
+                val halfY = (n.above + n.below) / 2f
+                val (box, lo, hi) = npcShape(n, c, halfY)
+                var moved = false
+                for (part in query(lo, hi, true)) {
+                    if (part["CanCollide"] == false || part in n.parts || isCharacterPart(part)) continue
+                    val (mtv, top) = Geometry.contact(box, lo, hi, part) ?: continue
+                    val d = mtv.magnitude
+                    if (d < 1e-4f) continue
+                    val nm = mtv / d
+                    if (nm.y > 0.55f) {
+                        n.pos = Vector3(n.pos.x, n.pos.y + d / nm.y, n.pos.z)
+                        if (n.vel.y < 0f) n.vel = Vector3(n.vel.x, 0f, n.vel.z)
+                        onFloor = true
+                    } else if (nm.y < -0.55f) {
+                        n.pos += mtv
+                        if (n.vel.y > 0f) n.vel = Vector3(n.vel.x, -n.vel.y * 0.5f, n.vel.z)
+                    } else {
+                        val step = top - (c.y - halfY)
+                        if (step > 0f && step <= 2.1f && n.vel.y <= 1f) n.pos = Vector3(n.pos.x, n.pos.y + step + 0.01f, n.pos.z)
+                        else n.pos += Vector3(mtv.x, 0f, mtv.z)
+                    }
+                    moved = true
+                    break
+                }
+                if (!moved) terrainGrid()?.let { tg ->
+                    val (mtv, top) = TerrainMeshes.push(tg, terrainColors, box, lo, hi) ?: return@let
+                    val d = mtv.magnitude
+                    if (d < 1e-4f) return@let
+                    val nm = mtv / d
+                    if (nm.y > 0.45f) {
+                        n.pos = Vector3(n.pos.x, n.pos.y + d / nm.y.coerceAtLeast(0.25f), n.pos.z)
+                        if (n.vel.y < 0f) n.vel = Vector3(n.vel.x, 0f, n.vel.z)
+                        onFloor = true
+                    } else if (nm.y < -0.55f) n.pos += mtv
+                    else {
+                        val step = top - (c.y - halfY)
+                        if (step > 0f && step <= 2.1f && n.vel.y <= 1f) n.pos = Vector3(n.pos.x, n.pos.y + step + 0.01f, n.pos.z)
+                        else n.pos += Vector3(mtv.x, 0f, mtv.z)
+                    }
+                    moved = true
+                }
+                if (!moved) return@repeat
+            }
+
+            val wasGrounded = n.grounded
+            if (onFloor) { n.grounded = true; n.graceUntil = time + 0.1 }
+            else if (time > n.graceUntil) n.grounded = false
+
+            val speed = sqrt(n.vel.x * n.vel.x + n.vel.z * n.vel.z)
+            if (n.grounded) {
+                if (!wasGrounded) setNpcState(n, "Landed", 7)
+                setNpcState(n, "Running", 8)
+            } else if (n.vel.y < -1f || n.state != "Jumping") setNpcState(n, "Freefall", 5)
+            val moving = n.grounded && speed > 0.1f
+            if (moving) rt.fire(hum, "Running", LuaValue.valueOf(speed.toDouble()))
+            else if (n.wasMoving) rt.fire(hum, "Running", LuaValue.valueOf(0.0))
+            n.wasMoving = moving
+
+            val next = CFrame.at(n.pos) * CFrame.ry(n.yaw)
+            val delta = next * cur.inverse()
+            writing = true
+            try {
+                for (p in n.parts) {
+                    if (p.parent == null) continue
+                    p.set("CFrame", delta * PartData.cframe(p))
+                }
+            } finally { writing = false }
+            n.lastCf = PartData.cframe(n.root)
+            for (p in n.parts) updateGrid(p)
+        }
+    }
+
 
     val isDead get() = dead
     fun max3(a: Float, b: Float, c: Float) = max(a, max(b, c))

@@ -22,7 +22,7 @@ import kotlin.math.sqrt
  * position, uv, normal, color); water is position + normal.
  */
 class TerrainView {
-    class Gpu(val key: Long, val stamp: Long, val vbo: Int, val count: Int, val wvbo: Int, val wcount: Int, val min: Vector3, val max: Vector3)
+    class Gpu(val key: Long, val stamp: Long, val vbo: Int, val count: Int, val wvbo: Int, val wcount: Int, val min: Vector3, val max: Vector3, val src: TerrainChunkMesh? = null)
 
     private val gpu = HashMap<Long, Gpu>()
     private var grid: TerrainGrid? = null
@@ -128,7 +128,13 @@ class TerrainView {
         }
     }
 
+    fun liveKeys(): Set<Long> = gpu.keys
+
     private fun upload(m: TerrainChunkMesh): Gpu {
+        if (Meshes.cpuOnly) {
+            val pad = Vector3(TerrainGrid.VOXEL, TerrainGrid.VOXEL, TerrainGrid.VOXEL)
+            return Gpu(m.key, m.version, 0, m.solidVerts, 0, m.waterVerts, m.min - pad, m.max + pad, m)
+        }
         var vbo = 0; var wvbo = 0
         if (m.solidVerts > 0) {
             val bb = ByteBuffer.allocateDirect(m.solid.size * 4).order(ByteOrder.nativeOrder())

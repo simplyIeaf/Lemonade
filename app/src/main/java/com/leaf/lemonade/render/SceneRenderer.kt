@@ -149,7 +149,7 @@ class SceneRenderer(private val studio: Studio) : GLSurfaceView.Renderer {
     private var dVP = 0; private var dModel = 0; private var daPos = 0
     private var sInvVP = 0; private var sCam = 0; private var sSun = 0; private var sZenith = 0; private var sHorizon = 0
     private var sSunColor = 0; private var sTime = 0; private var sDay = 0; private var saPos = 0
-    private var sCloud = 0; private var sCloudCol = 0
+    private var sCloud = 0; private var sCloudCol = 0; private var sNoise = 0; private var noiseTex = 0
     private var cVP = 0; private var cModel = 0; private var cTex = 0; private var cTint = 0; private var cNormal = 0
     private var cLight = 0; private var cSun = 0; private var cAmbient = 0; private var cUv = 0; private var caPos = 0; private var caUv = 0
     private var decalMeshProg = 0
@@ -631,7 +631,7 @@ class SceneRenderer(private val studio: Studio) : GLSurfaceView.Renderer {
         dVP = u(depthProg, "uVP"); dModel = u(depthProg, "uModel"); daPos = GLES20.glGetAttribLocation(depthProg, "aPos")
         sInvVP = u(skyProg, "uInvVP"); sCam = u(skyProg, "uCam"); sSun = u(skyProg, "uSunDir"); sZenith = u(skyProg, "uZenith")
         sHorizon = u(skyProg, "uHorizon"); sSunColor = u(skyProg, "uSunColor"); sTime = u(skyProg, "uTime"); sDay = u(skyProg, "uDay")
-        sCloud = u(skyProg, "uCloud"); sCloudCol = u(skyProg, "uCloudCol")
+        sCloud = u(skyProg, "uCloud"); sCloudCol = u(skyProg, "uCloudCol"); sNoise = u(skyProg, "uNoise"); noiseTex = 0
         saPos = GLES20.glGetAttribLocation(skyProg, "aPos")
         cVP = u(decalProg, "uVP"); cModel = u(decalProg, "uModel"); cTex = u(decalProg, "uTex"); cTint = u(decalProg, "uTint")
         cNormal = u(decalProg, "uNormal"); cLight = u(decalProg, "uLight"); cSun = u(decalProg, "uSun"); cAmbient = u(decalProg, "uAmbient")
@@ -943,7 +943,7 @@ class SceneRenderer(private val studio: Studio) : GLSurfaceView.Renderer {
         val r = SolidModeling.result(p) ?: return if (UnionMeshes.isStored(p)) storedUnionGeo(p, cf) else null
         var g = unionGpu[p]
         if (g == null || g.sig != r.sig) {
-            g?.meshes?.forEach { GLES20.glDeleteBuffers(1, intArrayOf(it.first.vbo), 0) }
+            if (!Meshes.cpuOnly) g?.meshes?.forEach { GLES20.glDeleteBuffers(1, intArrayOf(it.first.vbo), 0) }
             g = UnionGpu(r.sig, r.tris.filter { it.value.isNotEmpty() }.map { (style, arr) -> Meshes.upload(arr, 8, GLES20.GL_TRIANGLES) to style }, r.styles)
             unionGpu[p] = g
         }
@@ -1303,11 +1303,43 @@ class SceneRenderer(private val studio: Studio) : GLSurfaceView.Renderer {
         return true
     }
 
+    private fun makeNoiseTexture(): Int {
+        val n = 128; val l = 32
+        val rnd = java.util.Random(7)
+        val lattice = FloatArray(l * l) { rnd.nextFloat() }
+        val buf = java.nio.ByteBuffer.allocateDirect(n * n)
+        fun smooth(t: Float) = t * t * (3f - 2f * t)
+        for (y in 0 until n) for (x in 0 until n) {
+            val fx = x * l / n.toFloat(); val fy = y * l / n.toFloat()
+            val ix = fx.toInt(); val iy = fy.toInt()
+            val tx = smooth(fx - ix); val ty = smooth(fy - iy)
+            val a = lattice[(iy % l) * l + ix % l]; val b = lattice[(iy % l) * l + (ix + 1) % l]
+            val c = lattice[((iy + 1) % l) * l + ix % l]; val d = lattice[((iy + 1) % l) * l + (ix + 1) % l]
+            val v = (a + (b - a) * tx) + ((c + (d - c) * tx) - (a + (b - a) * tx)) * ty
+            buf.put((v * 255f).toInt().coerceIn(0, 255).toByte())
+        }
+        buf.position(0)
+        val id = IntArray(1)
+        GLES20.glGenTextures(1, id, 0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id[0])
+        GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_LUMINANCE, n, n, 0, GLES20.GL_LUMINANCE, GLES20.GL_UNSIGNED_BYTE, buf)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_REPEAT)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_REPEAT)
+        return id[0]
+    }
+
     private fun drawSky() {
         if (drawSkybox()) return
         GLES20.glDisable(GLES20.GL_DEPTH_TEST)
         GLES20.glDepthMask(false)
         GLES20.glUseProgram(skyProg)
+        if (noiseTex == 0) noiseTex = makeNoiseTexture()
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, noiseTex)
+        GLES20.glUniform1i(sNoise, 0)
         GLES20.glUniformMatrix4fv(sInvVP, 1, false, studio.view.invVp, 0)
         val cp = studio.view.camPos
         GLES20.glUniform3f(sCam, cp.x, cp.y, cp.z)
@@ -2546,6 +2578,288 @@ class SceneRenderer(private val studio: Studio) : GLSurfaceView.Renderer {
         GLES20.glEnable(GLES20.GL_DEPTH_TEST)
     }
 
+    private class InstBuf {
+        var f = FloatArray(24 * 512)
+        var m = IntArray(512)
+        var n = 0
+
+        fun clear() { n = 0 }
+
+        fun add(mesh: Int, model: FloatArray, r: Float, g: Float, b: Float, a: Float, spec: Float, emissive: Float) {
+            if (n == m.size) { f = f.copyOf(f.size * 2); m = m.copyOf(m.size * 2) }
+            val o = n * 24
+            System.arraycopy(model, 0, f, o, 16)
+            f[o + 16] = r; f[o + 17] = g; f[o + 18] = b; f[o + 19] = a
+            f[o + 20] = spec; f[o + 21] = emissive; f[o + 22] = 0f; f[o + 23] = 0f
+            m[n++] = mesh
+        }
+    }
+
+    private class Translucent(val dist: Float, val mesh: Int, val model: FloatArray, val c: Color3, val a: Float, val spec: Float, val emissive: Float)
+
+    private val wgSingle = InstBuf()
+    private val wgDouble = InstBuf()
+    private val wgBlend = InstBuf()
+    private val wgOverlay = InstBuf()
+    private val wgMeshIds = java.util.IdentityHashMap<Mesh, Int>()
+    private var wgNextId = 1
+    private var wgBytes = 0L
+    private val wgTerrain = HashMap<Long, Long>()
+    private var wgReady = false
+    private var wgFrames = 0
+    private val wgEnv = FloatArray(180)
+    private val wgInv = FloatArray(16)
+    private var wgLines = FloatArray(7 * 256)
+    private var wgLineCount = 0
+
+    fun wgpuFrame(w: Int, h: Int): Boolean {
+        val now = System.nanoTime()
+        val dt = ((now - lastNs) / 1e9f).coerceIn(0f, 0.1f)
+        lastNs = now
+        time += dt
+        fpsAcc += dt; fpsFrames++
+        if (fpsAcc >= 0.5f) { fps = fpsFrames / fpsAcc; fpsAcc = 0f; fpsFrames = 0 }
+        if (!wgReady) {
+            Meshes.cpuOnly = true
+            cube = Meshes.cube(); sphere = Meshes.sphere(); cylinder = Meshes.cylinder(); cylinderY = Meshes.cylinderY()
+            wedge = Meshes.wedge(); corner = Meshes.cornerWedge(); head = Meshes.head(); headFace = Meshes.headFace()
+            r6Torso = Meshes.chamferBox(2f, 2f, 1f, R6_BEVEL); r6Limb = Meshes.chamferBox(1f, 2f, 1f, R6_BEVEL)
+            terrainView.reset(false)
+            gpuMeshes.clear(); trussGpu.clear(); unionGpu.clear(); storedUnionGpu.clear()
+            wgReady = true
+        }
+        wgFrames++
+        frames++
+        var shadowFresh = false
+        var shadows = false
+        var terrainKeys = LongArray(0)
+        synchronized(studio.lock) {
+            try { studio.frame(dt) } catch (e: Exception) { OutputLog.error("Simulation error: $e") }
+            if (studio.view.width != w || studio.view.height != h) { studio.view.width = w; studio.view.height = h }
+            val cam = studio.camera
+            studio.view.update(cam.pos, cam.pos + cam.forward, cam.fov, w, h, nearPlane)
+            updateLighting()
+            shadowSize = 2048
+            shadows = shadowsOn && studio.shadowsEnabled && dayFactor > 0.05f
+            if (wgBytes > 600L shl 20) { WgpuNative.clearMeshes(); wgMeshIds.clear(); wgBytes = 0 }
+            val v = studio.view
+            val m = studio.model
+            if (m !== lastModel) { lastModel = m; gpuMeshes.clear(); unionGpu.clear(); storedUnionGpu.clear() }
+            frustum.set(v.vp)
+            val focal = v.height / (2f * kotlin.math.tan(Math.toRadians(studio.camera.fov / 2.0)).toFloat())
+            val q = when (com.leaf.lemonade.core.Settings.renderDistance) {
+                "Low" -> 0.5f; "Medium" -> 1f; "High" -> 1.8f; "Ultra" -> 3f
+                else -> {
+                    qualityTimer += dt
+                    if (qualityTimer > 1.5f && wgFrames > 60) {
+                        qualityTimer = 0f
+                        if (fps in 1f..24f) quality = (quality * 0.8f).coerceAtLeast(0.5f)
+                        else if (fps > 45f) quality = (quality * 1.12f).coerceAtMost(2.2f)
+                    }
+                    quality
+                }
+            }
+            detailScale = focal * q / 1.5f
+            try { terrainView.update(studio.model, v.camPos, frustum, (1600f * q).coerceIn(900f, 3200f)) } catch (e: Exception) { OutputLog.warn("Terrain: ${e.message ?: e}") }
+            val vis = terrainView.visible
+            terrainKeys = LongArray(vis.size)
+            for ((i, t) in vis.withIndex()) {
+                val src = t.src
+                if (src != null && wgTerrain[t.key] != t.stamp) {
+                    WgpuNative.uploadTerrain(t.key, src.solid, src.solidVerts, src.water, src.waterVerts)
+                    wgTerrain[t.key] = t.stamp
+                }
+                terrainKeys[i] = t.key
+            }
+            if (wgFrames % 120 == 0) {
+                val alive = terrainView.liveKeys()
+                val it = wgTerrain.keys.iterator()
+                while (it.hasNext()) { val k = it.next(); if (k !in alive) { WgpuNative.dropTerrain(k); it.remove() } }
+            }
+            closest = Float.MAX_VALUE
+            wgCollect(v.camPos)
+            val terrainNear = terrainView.closest(v.camPos)
+            if (terrainNear < closest) closest = terrainNear
+            if (shadows) {
+                val focus = shadowFocus()
+                shadowFresh = wgShadowMatrix(focus.first, focus.second)
+            }
+            gatherLights()
+            wgFillEnv(v.camPos, shadows)
+            val want = (closest * 0.35f).coerceIn(0.1f, 20f)
+            var target = 0
+            while (target < 7 && 0.1f * (1 shl (target + 1)) <= want) target++
+            if (target < nearLevel) { nearLevel = target; nearRaise = 0 }
+            else if (target > nearLevel) { if (++nearRaise > 40) { nearLevel++; nearRaise = 0 } }
+            else nearRaise = 0
+            nearPlane = 0.1f * (1 shl nearLevel)
+        }
+        val total = wgSingle.n + wgDouble.n + wgBlend.n + wgOverlay.n
+        val inst = FloatArray(total * 24)
+        val ids = IntArray(total)
+        var at = 0
+        for (b in listOf(wgSingle, wgDouble, wgBlend, wgOverlay)) {
+            System.arraycopy(b.f, 0, inst, at * 24, b.n * 24)
+            System.arraycopy(b.m, 0, ids, at, b.n)
+            at += b.n
+        }
+        val counts = intArrayOf(wgSingle.n, wgDouble.n, wgBlend.n, wgOverlay.n)
+        val ok = WgpuNative.frame(wgEnv, inst, ids, counts, terrainKeys, wgLines.copyOf(wgLineCount * 7), shadowFresh)
+        onFrame?.invoke()
+        return ok
+    }
+
+    private fun wgMeshId(m: Mesh): Int {
+        wgMeshIds[m]?.let { return it }
+        val data = m.cpu ?: return -1
+        if (m.mode != GLES20.GL_TRIANGLES || m.stride < 6) return -1
+        val id = wgNextId++
+        WgpuNative.uploadMesh(id, data, m.stride)
+        wgMeshIds[m] = id
+        wgBytes += data.size * 7L
+        return id
+    }
+
+    private fun wgShadowMatrix(focus: Vector3, radius: Float): Boolean {
+        shadowRadius = radius
+        val up = if (kotlin.math.abs(sunDir.y) >= 0.7f) Vector3.Z else Vector3.Y
+        val fwdL = (-sunDir).unit
+        val rightL = fwdL.cross(up).unit
+        val upL = rightL.cross(fwdL).unit
+        val texel = radius * 2f / shadowSize
+        val fx = floor(focus.dot(rightL) / texel) * texel
+        val fy = floor(focus.dot(upL) / texel) * texel
+        val fz = focus.dot(fwdL)
+        val center = rightL * fx + upL * fy + fwdL * fz
+        val eye = center + sunDir * 600f
+        Matrix.setLookAtM(lightView, 0, eye.x, eye.y, eye.z, center.x, center.y, center.z, up.x, up.y, up.z)
+        Matrix.orthoM(lightProj, 0, -radius, radius, -radius, radius, 1f, 1300f)
+        Matrix.multiplyMM(lightVP, 0, lightProj, 0, lightView, 0)
+        val change = Instance.changeCount
+        shadowAge++
+        val fresh = !shadowValid || change != lastShadowChange || MeshLoader.epoch != lastShadowMeshEpoch || shadowAge >= 45 || !lightVP.contentEquals(lastLightVP)
+        if (fresh) {
+            shadowValid = true; lastShadowChange = change; lastShadowMeshEpoch = MeshLoader.epoch; shadowAge = 0
+            lightVP.copyInto(lastLightVP)
+        }
+        return fresh
+    }
+
+    private fun wgFillEnv(cp: Vector3, shadows: Boolean) {
+        val e = wgEnv
+        val v = studio.view
+        System.arraycopy(v.vp, 0, e, 0, 16)
+        System.arraycopy(lightVP, 0, e, 16, 16)
+        Matrix.invertM(wgInv, 0, v.vp, 0)
+        System.arraycopy(wgInv, 0, e, 32, 16)
+        e[48] = cp.x; e[49] = cp.y; e[50] = cp.z; e[51] = time
+        e[52] = sunDir.x; e[53] = sunDir.y; e[54] = sunDir.z; e[55] = if (shadows) 1f else 0f
+        e[56] = sunColor[0]; e[57] = sunColor[1]; e[58] = sunColor[2]; e[59] = dayFactor
+        e[60] = zenith[0]; e[61] = zenith[1]; e[62] = zenith[2]; e[63] = ambient
+        e[64] = horizon[0]; e[65] = horizon[1]; e[66] = horizon[2]; e[67] = exposure
+        e[68] = fogColor[0]; e[69] = fogColor[1]; e[70] = fogColor[2]; e[71] = shadowTexel()
+        e[72] = fogStart; e[73] = fogEnd; e[74] = fogMode; e[75] = lightCount.toFloat()
+        val t = terrainView.terrain
+        val wc = t?.get("WaterColor") as? Color3 ?: Color3.fromRGB(12, 84, 92)
+        val wt = ((t?.get("WaterTransparency") as? Number)?.toFloat() ?: 0.3f).coerceIn(0f, 1f)
+        val wave = ((t?.get("WaterWaveSize") as? Number)?.toFloat() ?: 0.15f).coerceIn(0f, 1f)
+        val speed = ((t?.get("WaterWaveSpeed") as? Number)?.toFloat() ?: 10f).coerceIn(0f, 100f)
+        e[76] = wave; e[77] = time * speed * 0.1f; e[78] = (1f - wt * 0.75f).coerceIn(0.15f, 1f); e[79] = 0f
+        e[80] = wc.r; e[81] = wc.g; e[82] = wc.b; e[83] = 0f
+        System.arraycopy(lightPos, 0, e, 84, 32)
+        System.arraycopy(lightCol, 0, e, 116, 32)
+        System.arraycopy(lightDir, 0, e, 148, 32)
+    }
+
+    private fun wgAddBox(cf: CFrame, size: Vector3, r: Float, g: Float, b: Float, a: Float) {
+        val edges = intArrayOf(0, 1, 2, 3, 4, 5, 6, 7, 0, 2, 1, 3, 4, 6, 5, 7, 0, 4, 1, 5, 2, 6, 3, 7)
+        for (e in edges) {
+            val lx = if (e and 1 != 0) 0.5f else -0.5f
+            val ly = if (e and 2 != 0) 0.5f else -0.5f
+            val lz = if (e and 4 != 0) 0.5f else -0.5f
+            val p = cf.pointToWorld(Vector3(lx * size.x, ly * size.y, lz * size.z))
+            if ((wgLineCount + 1) * 7 > wgLines.size) wgLines = wgLines.copyOf(wgLines.size * 2)
+            val o = wgLineCount * 7
+            wgLines[o] = p.x; wgLines[o + 1] = p.y; wgLines[o + 2] = p.z
+            wgLines[o + 3] = r; wgLines[o + 4] = g; wgLines[o + 5] = b; wgLines[o + 6] = a
+            wgLineCount++
+        }
+    }
+
+    private fun wgCollect(cp: Vector3) {
+        wgSingle.clear(); wgDouble.clear(); wgBlend.clear(); wgOverlay.clear(); wgLineCount = 0
+        val play = studio.play
+        val translucent = ArrayList<Translucent>()
+        for (p in studio.renderParts()) {
+            val t = PartData.transparency(p)
+            if (t >= 0.999f) continue
+            if (play?.hiddenInFirstPerson(p) == true) continue
+            val cf = PartData.cframe(p)
+            val size = PartData.size(p)
+            if (!inView(cf, size, cp)) continue
+            val mat = PartData.material(p)
+            val negate = p.className == "NegateOperation"
+            var alpha = 1f - t
+            when (mat) { 1568 -> alpha = minOf(alpha, 0.45f); 1584 -> alpha = minOf(alpha, 0.5f) }
+            if (negate) alpha = minOf(alpha, 0.42f)
+            val blend = t > 0.01f || mat == 1568 || mat == 1584 || negate
+            val g = geometry(p)
+            val mp = material(mat)
+            val spec = (mp[3] + ((p["Reflectance"] as? Number)?.toFloat() ?: 0f).coerceIn(0f, 1f)).coerceIn(0f, 1f)
+            val emissive = if (mat == 288 || mat == 1584) 1f else 0f
+            val double = g.kind == 2 || g.kind == 3 || p.className == "TrussPart"
+            setModel(g.cf, g.scale)
+            val subs = g.subs
+            val list: List<Pair<Mesh, Color3>> = subs ?: listOf(g.mesh to PartData.color(p))
+            for ((sm, col) in list) {
+                val id = wgMeshId(sm)
+                if (id < 0) continue
+                val c = if (negate) NEGATE_COLOR else col
+                if (blend) {
+                    val dx = g.cf.x - cp.x; val dy = g.cf.y - cp.y; val dz = g.cf.z - cp.z
+                    translucent.add(Translucent(dx * dx + dy * dy + dz * dz, id, model.copyOf(), c, alpha, spec, emissive))
+                } else (if (double) wgDouble else wgSingle).add(id, model, c.r, c.g, c.b, 1f, spec, emissive)
+            }
+        }
+        translucent.sortByDescending { it.dist }
+        for (t in translucent) wgBlend.add(t.mesh, t.model, t.c.r, t.c.g, t.c.b, t.a, t.spec, t.emissive)
+        wgSelection()
+    }
+
+    private fun wgSelection() {
+        for (s in studio.selection) {
+            if (s.isA("BasePart")) {
+                val sz = PartData.size(s)
+                wgAddBox(PartData.cframe(s), sz * 1.004f + Vector3(0.04f, 0.04f, 0.04f), 0.1f, 0.65f, 1f, 1f)
+            } else if (!s.isService && (s.isA("Model") || s.className == "Folder")) {
+                val parts = s.descendants().filter { it.isA("BasePart") }
+                val (a, b) = Geometry.boundsOf(parts) ?: continue
+                wgAddBox(CFrame.at((a + b) / 2f), (b - a) + Vector3(0.1f, 0.1f, 0.1f), 0.1f, 0.65f, 1f, 1f)
+                for (p in parts) wgAddBox(PartData.cframe(p), PartData.size(p) * 1.004f, 0.1f, 0.65f, 1f, 0.6f)
+            }
+        }
+        val hs = Handles.compute(studio) ?: return
+        val cubeId = wgMeshId(cube)
+        val sphereId = wgMeshId(sphere)
+        for (h in hs.handles) {
+            val col = Handles.color(h.index)
+            val shaft = h.tip - h.base
+            val len = shaft.magnitude
+            if (len > 0.001f && cubeId >= 0) {
+                val cf = CFrame.lookAt((h.base + h.tip) / 2f, h.tip, if (kotlin.math.abs(h.axis.y) > 0.9f) Vector3.Z else Vector3.Y)
+                setModel(cf, Vector3(h.radius * 0.3f, h.radius * 0.3f, len))
+                wgOverlay.add(cubeId, model, col[0], col[1], col[2], 1f, 0f, 1f)
+            }
+            val tipId = if (hs.tool == Tool.SCALE) cubeId else sphereId
+            if (tipId >= 0) {
+                val d = h.radius * 2f
+                val cf = CFrame.lookAt(h.tip, h.tip + h.axis, if (kotlin.math.abs(h.axis.y) > 0.9f) Vector3.Z else Vector3.Y)
+                setModel(cf, Vector3(d, d, d))
+                wgOverlay.add(tipId, model, col[0], col[1], col[2], 1f, 0f, 1f)
+            }
+        }
+    }
+
     private fun compile(type: Int, src: String): Int {
         val s = GLES20.glCreateShader(type)
         GLES20.glShaderSource(s, src)
@@ -2859,8 +3173,8 @@ varying vec3 vT; varying vec3 vB;
 uniform sampler2D uMatTex; uniform sampler2D uMatNrm; uniform float uTexScale; uniform float uHasNrm;
 #endif
 
-float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-vec2 hash2(vec2 p) { return fract(sin(vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)))) * 43758.5453); }
+float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+vec2 hash2(vec2 p) { vec3 q = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973)); q += dot(q, q.yzx + 33.33); return fract((q.xx + q.yz) * q.zy); }
 float noise(vec2 p) {
   vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
   return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
@@ -3131,10 +3445,8 @@ varying vec2 vNdc;
 uniform mat4 uInvVP; uniform vec3 uCam; uniform vec3 uSunDir; uniform vec3 uZenith; uniform vec3 uHorizon;
 uniform vec3 uSunColor; uniform float uTime; uniform float uDay; uniform vec3 uCloud; uniform vec3 uCloudCol;
 float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
-float noise(vec2 p) {
-  vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
-  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
-}
+uniform sampler2D uNoise;
+float noise(vec2 p) { return texture2D(uNoise, p * 0.03125).r; }
 float fbm(vec2 p) { float v = 0.0; float a = 0.5; for (int i = 0; i < 3; i++) { v += noise(p) * a; p = p * 2.02 + 3.7; a *= 0.5; } return v / 0.875; }
 void main() {
   vec4 far = uInvVP * vec4(vNdc, 1.0, 1.0);

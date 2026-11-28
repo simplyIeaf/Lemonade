@@ -22,6 +22,8 @@ import com.leaf.lemonade.render.AdornHandles
 import com.leaf.lemonade.render.Handle
 import com.leaf.lemonade.render.Handles
 import com.leaf.lemonade.render.SceneRenderer
+import com.leaf.lemonade.render.WgpuNative
+import com.leaf.lemonade.render.WgpuView
 import javax.microedition.khronos.egl.EGL10
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.egl.EGLContext
@@ -32,7 +34,8 @@ import kotlin.math.roundToInt
 
 @SuppressLint("ViewConstructor")
 class ViewportView(ctx: Context, private val studio: Studio) : FrameLayout(ctx) {
-    val gl = GLSurfaceView(ctx)
+    private var gl: GLSurfaceView? = null
+    private var wgpu: WgpuView? = null
     val renderer = SceneRenderer(studio)
     val gui = GuiOverlay(ctx, studio)
     val controls = TouchLayer(ctx)
@@ -42,12 +45,7 @@ class ViewportView(ctx: Context, private val studio: Studio) : FrameLayout(ctx) 
     private var hudPosted = false
 
     init {
-        gl.setEGLContextFactory(ContextFactory())
-        gl.setEGLConfigChooser(MsaaConfigChooser())
-        gl.preserveEGLContextOnPause = true
-        gl.setRenderer(renderer)
-        gl.renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
-        addView(gl, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        if (com.leaf.lemonade.core.Settings.activeRenderer == "wgpu" && WgpuNative.available) startWgpu() else startGl()
         addView(gui, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(controls, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         addView(hud, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -66,8 +64,29 @@ class ViewportView(ctx: Context, private val studio: Studio) : FrameLayout(ctx) 
         renderer.surfacePainter = { g, w, h, bmp -> gui.renderSurface(g, w, h, bmp) }
     }
 
-    fun onResume() = gl.onResume()
-    fun onPause() = gl.onPause()
+    private fun startGl() {
+        val view = GLSurfaceView(context)
+        view.setEGLContextFactory(ContextFactory())
+        view.setEGLConfigChooser(MsaaConfigChooser())
+        view.preserveEGLContextOnPause = true
+        view.setRenderer(renderer)
+        view.renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
+        gl = view
+        addView(view, 0, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    }
+
+    private fun startWgpu() {
+        val view = WgpuView(context, renderer) {
+            wgpu?.let { removeView(it) }
+            wgpu = null
+            startGl()
+        }
+        wgpu = view
+        addView(view, 0, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    }
+
+    fun onResume() { gl?.onResume() }
+    fun onPause() { gl?.onPause() }
 
     /**
      * Requests 4x MSAA for smooth edges and a 24-bit depth buffer, falling back step by step.

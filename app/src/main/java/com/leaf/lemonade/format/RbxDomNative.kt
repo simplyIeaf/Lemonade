@@ -3,7 +3,7 @@ package com.leaf.lemonade.format
 import android.os.Build
 
 object RbxDomNative {
-    const val LIBRARY = "lemonade_rbxdom"
+    const val LIBRARY = "rbxdom"
 
     private val loadError: String? = try {
         System.loadLibrary(LIBRARY)
