@@ -76,7 +76,7 @@ jobs:
           if git diff --cached --quiet; then
             echo "Native libraries are already up to date"
           else
-            git commit -m "updated rbx-dom libraries"
+            git commit -m "updated libraries"
             git push
           fi
 
