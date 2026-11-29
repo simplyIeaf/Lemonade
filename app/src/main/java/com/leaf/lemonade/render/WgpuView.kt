@@ -32,9 +32,11 @@ class WgpuView(ctx: Context, private val renderer: SceneRenderer, private val on
             return
         }
         android.util.Log.i("LemonadeGfx", "wgpu renderer: ${status.removePrefix("ok:")}")
+        renderer.wgpuReset()
         ready = true
         running = true
         thread = Thread({
+            var counter = 0
             while (running) {
                 val drawn = try {
                     renderer.wgpuFrame(width, height)
@@ -44,6 +46,10 @@ class WgpuView(ctx: Context, private val renderer: SceneRenderer, private val on
                 }
                 if (!drawn) {
                     try { Thread.sleep(8) } catch (_: InterruptedException) { }
+                }
+                if (++counter % 30 == 0) {
+                    val err = try { WgpuNative.lastError() } catch (_: Throwable) { "" }
+                    if (err.isNotBlank()) OutputLog.error("wgpu: " + err.trim().take(600))
                 }
             }
         }, "wgpu-render").also { it.start() }

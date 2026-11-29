@@ -12,6 +12,9 @@ object WgpuNative {
     @JvmStatic external fun clearMeshes()
     @JvmStatic external fun uploadTerrain(key: Long, solid: IntArray, solidVerts: Int, water: FloatArray, waterVerts: Int)
     @JvmStatic external fun dropTerrain(key: Long)
-    @JvmStatic external fun frame(scene: FloatArray, inst: FloatArray, mesh: IntArray, counts: IntArray, terrain: LongArray, lines: FloatArray, shadow: Boolean): Boolean
+    @JvmStatic external fun frame(scene: FloatArray, inst: FloatArray, mesh: IntArray, tex: IntArray, counts: IntArray, terrain: LongArray, lines: FloatArray, shadow: Boolean): Boolean
+    @JvmStatic external fun uploadTexture(id: Int, width: Int, height: Int, rgba: ByteArray)
+    @JvmStatic external fun clearTextures()
+    @JvmStatic external fun lastError(): String
     @JvmStatic external fun destroy()
 }

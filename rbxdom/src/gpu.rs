@@ -14,7 +14,7 @@ const VERTEX_STRIDE: u64 = 28;
 const INSTANCE_STRIDE: u64 = 96;
 const INSTANCE_FLOATS: usize = 24;
 const LINE_FLOATS: usize = 7;
-pub const ENV_FLOATS: usize = 180;
+pub const ENV_FLOATS: usize = 188;
 const DEPTH: TextureFormat = TextureFormat::Depth32Float;
 const SHADER: &str = include_str!("shader.wgsl");
 
@@ -47,6 +47,7 @@ struct Pipes {
 #[derive(Clone, Copy)]
 struct Run {
     mesh: u32,
+    tex: (u32, u32),
     first: u32,
     count: u32,
 }
@@ -63,6 +64,11 @@ pub struct Gpu {
     env_buf: Buffer,
     bind: BindGroup,
     shadow_view: TextureView,
+    bind_shadow: BindGroup,
+    bgl_tex: wgpu::BindGroupLayout,
+    tex_samp: wgpu::Sampler,
+    textures: HashMap<u32, TextureView>,
+    pairs: HashMap<(u32, u32), BindGroup>,
     ident: Buffer,
     inst_buf: Buffer,
     inst_cap: u64,
@@ -73,6 +79,26 @@ pub struct Gpu {
 }
 
 static STATE: Mutex<Option<Gpu>> = Mutex::new(None);
+static LAST_ERROR: Mutex<String> = Mutex::new(String::new());
+
+fn state() -> std::sync::MutexGuard<'static, Option<Gpu>> {
+    STATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn install_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let text = info.to_string();
+        let mut g = LAST_ERROR.lock().unwrap_or_else(|e| e.into_inner());
+        if g.len() < 4000 {
+            g.push_str(&text);
+            g.push('\n');
+        }
+    }));
+}
+
+pub fn take_error() -> String {
+    std::mem::take(&mut *LAST_ERROR.lock().unwrap_or_else(|e| e.into_inner()))
+}
 
 fn pack_vertex(out: &mut Vec<u8>, p: [f32; 3], uv: [f32; 2], n: [f32; 3], color: [u8; 4]) {
     for v in p {
@@ -150,6 +176,7 @@ fn build_pipes(
         wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
         wgpu::VertexAttribute { format: wgpu::VertexFormat::Snorm8x4, offset: 20, shader_location: 1 },
         wgpu::VertexAttribute { format: wgpu::VertexFormat::Unorm8x4, offset: 24, shader_location: 2 },
+        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 12, shader_location: 9 },
     ];
     let iattrs = [
         wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 0, shader_location: 3 },
@@ -252,6 +279,7 @@ fn build_pipes(
 }
 
 pub fn init(window: NativeWindow, width: u32, height: u32) -> Result<String, String> {
+    install_hook();
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let handle = AndroidNdkWindowHandle::new(NonNull::new(window.ptr().as_ptr().cast()).ok_or("null window")?);
     let surface = unsafe {
@@ -280,13 +308,13 @@ pub fn init(window: NativeWindow, width: u32, height: u32) -> Result<String, Str
     let config = SurfaceConfiguration {
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         format,
-        color_space: wgpu::SurfaceColorSpace::Auto,
         width: width.max(1),
         height: height.max(1),
         present_mode: wgpu::PresentMode::Fifo,
         desired_maximum_frame_latency: 2,
         alpha_mode: caps.alpha_modes[0],
         view_formats: vec![],
+        color_space: Default::default(),
     };
     surface.configure(&device, &config);
 
@@ -321,9 +349,42 @@ pub fn init(window: NativeWindow, width: u32, height: u32) -> Result<String, Str
             },
         ],
     });
+    let tex_entry = |binding: u32| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    };
+    let bgl_tex = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("textures"),
+        entries: &[
+            tex_entry(0),
+            tex_entry(1),
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
+    });
+    let tex_samp = device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("texture"),
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        mipmap_filter: wgpu::FilterMode::Linear,
+        address_mode_u: wgpu::AddressMode::Repeat,
+        address_mode_v: wgpu::AddressMode::Repeat,
+        anisotropy_clamp: 4,
+        ..Default::default()
+    });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("lemonade"),
-        bind_group_layouts: &[Some(&bgl)],
+        bind_group_layouts: &[Some(&bgl), Some(&bgl_tex)],
         immediate_size: 0,
     });
     let env_buf = device.create_buffer(&wgpu::BufferDescriptor {
@@ -362,6 +423,27 @@ pub fn init(window: NativeWindow, width: u32, height: u32) -> Result<String, Str
             wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
         ],
     });
+    let dummy_view = device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("dummy depth"),
+            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+        .create_view(&Default::default());
+    let bind_shadow = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("env shadow pass"),
+        layout: &bgl,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: env_buf.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&dummy_view) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
+        ],
+    });
     let pipes = build_pipes(&device, &layout, format, samples);
     let targets = make_targets(&device, &config, samples);
     let identity: [f32; INSTANCE_FLOATS] = [
@@ -371,7 +453,7 @@ pub fn init(window: NativeWindow, width: u32, height: u32) -> Result<String, Str
     let inst_buf = make_buffer(&device, &queue, &[], BufferUsages::VERTEX);
     let line_buf = make_buffer(&device, &queue, &[], BufferUsages::VERTEX);
     let name = format!("{} ({:?}, {}x MSAA)", info.name, info.backend, samples);
-    *STATE.lock().map_err(|e| e.to_string())? = Some(Gpu {
+    *state() = Some(Gpu {
         _window: window,
         surface,
         device,
@@ -383,6 +465,11 @@ pub fn init(window: NativeWindow, width: u32, height: u32) -> Result<String, Str
         env_buf,
         bind,
         shadow_view,
+        bind_shadow,
+        bgl_tex,
+        tex_samp,
+        textures: HashMap::new(),
+        pairs: HashMap::new(),
         ident,
         inst_buf,
         inst_cap: 4,
@@ -403,13 +490,11 @@ fn floats_to_bytes(v: &[f32]) -> Vec<u8> {
 }
 
 pub fn resize(width: u32, height: u32) {
-    if let Ok(mut g) = STATE.lock() {
-        if let Some(g) = g.as_mut() {
+    if let Some(g) = state().as_mut() {
             g.config.width = width.max(1);
             g.config.height = height.max(1);
             g.surface.configure(&g.device, &g.config);
             g.targets = make_targets(&g.device, &g.config, g.samples);
-        }
     }
 }
 
@@ -417,7 +502,7 @@ pub fn upload_mesh(id: u32, data: &[f32], stride: usize) {
     if stride < 6 {
         return;
     }
-    let Ok(mut guard) = STATE.lock() else { return };
+    let mut guard = state();
     let Some(g) = guard.as_mut() else { return };
     let n = data.len() / stride;
     let mut bytes = Vec::with_capacity(n * VERTEX_STRIDE as usize);
@@ -430,16 +515,81 @@ pub fn upload_mesh(id: u32, data: &[f32], stride: usize) {
     g.meshes.insert(id, MeshBuf { buf, count: n as u32 });
 }
 
-pub fn clear_meshes() {
-    if let Ok(mut g) = STATE.lock() {
-        if let Some(g) = g.as_mut() {
-            g.meshes.clear();
+pub fn upload_texture(id: u32, w: u32, h: u32, rgba: &[u8]) {
+    if id == 0 || rgba.len() < (w * h * 4) as usize {
+        return;
+    }
+    let mut guard = state();
+    let Some(g) = guard.as_mut() else { return };
+    let levels = 32 - w.max(h).leading_zeros();
+    let texture = g.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("image"),
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: levels,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let mut level: Vec<u8> = rgba[..(w * h * 4) as usize].to_vec();
+    let (mut lw, mut lh) = (w, h);
+    for mip in 0..levels {
+        g.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: mip,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &level,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(lw * 4), rows_per_image: Some(lh) },
+            wgpu::Extent3d { width: lw, height: lh, depth_or_array_layers: 1 },
+        );
+        if mip + 1 == levels {
+            break;
         }
+        let nw = (lw / 2).max(1);
+        let nh = (lh / 2).max(1);
+        let mut next = vec![0u8; (nw * nh * 4) as usize];
+        for y in 0..nh {
+            for x in 0..nw {
+                let x0 = (x * 2).min(lw - 1);
+                let x1 = (x * 2 + 1).min(lw - 1);
+                let y0 = (y * 2).min(lh - 1);
+                let y1 = (y * 2 + 1).min(lh - 1);
+                for c in 0..4 {
+                    let sum = level[((y0 * lw + x0) * 4 + c) as usize] as u32
+                        + level[((y0 * lw + x1) * 4 + c) as usize] as u32
+                        + level[((y1 * lw + x0) * 4 + c) as usize] as u32
+                        + level[((y1 * lw + x1) * 4 + c) as usize] as u32;
+                    next[((y * nw + x) * 4 + c) as usize] = ((sum + 2) / 4) as u8;
+                }
+            }
+        }
+        level = next;
+        lw = nw;
+        lh = nh;
+    }
+    g.textures.insert(id, texture.create_view(&Default::default()));
+    g.pairs.retain(|k, _| k.0 != id && k.1 != id);
+}
+
+pub fn clear_textures() {
+    if let Some(g) = state().as_mut() {
+        g.textures.clear();
+        g.pairs.clear();
+    }
+}
+
+pub fn clear_meshes() {
+    if let Some(g) = state().as_mut() {
+            g.meshes.clear();
     }
 }
 
 pub fn upload_terrain(key: i64, solid: &[i32], solid_verts: usize, water: &[f32], water_verts: usize) {
-    let Ok(mut guard) = STATE.lock() else { return };
+    let mut guard = state();
     let Some(g) = guard.as_mut() else { return };
     let solid_buf = (solid_verts > 0 && solid.len() >= solid_verts * 7).then(|| {
         let mut bytes = Vec::with_capacity(solid_verts * 28);
@@ -460,10 +610,8 @@ pub fn upload_terrain(key: i64, solid: &[i32], solid_verts: usize, water: &[f32]
 }
 
 pub fn drop_terrain(key: i64) {
-    if let Ok(mut g) = STATE.lock() {
-        if let Some(g) = g.as_mut() {
+    if let Some(g) = state().as_mut() {
             g.terrain.remove(&key);
-        }
     }
 }
 
@@ -471,36 +619,38 @@ pub struct FrameIn<'a> {
     pub env: &'a [f32],
     pub inst: &'a [f32],
     pub mesh: &'a [i32],
+    pub tex: &'a [i32],
     pub counts: [usize; 4],
     pub terrain: &'a [i64],
     pub lines: &'a [f32],
     pub shadow: bool,
 }
 
-fn grouped(mesh: &[i32], inst: &[f32], range: std::ops::Range<usize>, out: &mut Vec<f32>, runs: &mut Vec<Run>, sort: bool) {
+fn grouped(mesh: &[i32], tex: &[i32], inst: &[f32], range: std::ops::Range<usize>, out: &mut Vec<f32>, runs: &mut Vec<Run>, sort: bool) {
     let mut order: Vec<usize> = range.collect();
     if sort {
-        order.sort_unstable_by_key(|&i| mesh[i]);
+        order.sort_unstable_by_key(|&i| (mesh[i], tex[i * 2], tex[i * 2 + 1]));
     }
     for i in order {
         let at = (out.len() / INSTANCE_FLOATS) as u32;
         out.extend_from_slice(&inst[i * INSTANCE_FLOATS..(i + 1) * INSTANCE_FLOATS]);
         let m = mesh[i] as u32;
+        let t = (tex[i * 2].max(0) as u32, tex[i * 2 + 1].max(0) as u32);
         match runs.last_mut() {
-            Some(r) if r.mesh == m && r.first + r.count == at => r.count += 1,
-            _ => runs.push(Run { mesh: m, first: at, count: 1 }),
+            Some(r) if r.mesh == m && r.tex == t && r.first + r.count == at => r.count += 1,
+            _ => runs.push(Run { mesh: m, tex: t, first: at, count: 1 }),
         }
     }
 }
 
 pub fn frame(f: &FrameIn) -> bool {
-    let Ok(mut guard) = STATE.lock() else { return false };
+    let mut guard = state();
     let Some(g) = guard.as_mut() else { return false };
     if f.env.len() < ENV_FLOATS {
         return false;
     }
     let total: usize = f.counts.iter().sum();
-    if f.inst.len() < total * INSTANCE_FLOATS || f.mesh.len() < total {
+    if f.inst.len() < total * INSTANCE_FLOATS || f.mesh.len() < total || f.tex.len() < total * 2 {
         return false;
     }
     let mut packed: Vec<f32> = Vec::with_capacity(total * INSTANCE_FLOATS);
@@ -512,10 +662,10 @@ pub fn frame(f: &FrameIn) -> bool {
     let b = a + f.counts[1];
     let c = b + f.counts[2];
     let d = c + f.counts[3];
-    grouped(f.mesh, f.inst, 0..a, &mut packed, &mut single, true);
-    grouped(f.mesh, f.inst, a..b, &mut packed, &mut double, true);
-    grouped(f.mesh, f.inst, b..c, &mut packed, &mut blend, false);
-    grouped(f.mesh, f.inst, c..d, &mut packed, &mut overlay, false);
+    grouped(f.mesh, f.tex, f.inst, 0..a, &mut packed, &mut single, true);
+    grouped(f.mesh, f.tex, f.inst, a..b, &mut packed, &mut double, true);
+    grouped(f.mesh, f.tex, f.inst, b..c, &mut packed, &mut blend, false);
+    grouped(f.mesh, f.tex, f.inst, c..d, &mut packed, &mut overlay, false);
 
     let inst_bytes = floats_to_bytes(&packed);
     let need = (inst_bytes.len() as u64).max(4);
@@ -550,6 +700,49 @@ pub fn frame(f: &FrameIn) -> bool {
     }
     g.queue.write_buffer(&g.env_buf, 0, &floats_to_bytes(&f.env[..ENV_FLOATS]));
 
+    let mut wanted: Vec<(u32, u32)> = vec![(0, 0)];
+    for i in 0..total {
+        wanted.push((f.tex[i * 2].max(0) as u32, f.tex[i * 2 + 1].max(0) as u32));
+    }
+    wanted.sort_unstable();
+    wanted.dedup();
+    if !g.textures.contains_key(&0) {
+        let white = g.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("white"),
+            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        g.queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture: &white, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            &[255u8; 4],
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4), rows_per_image: Some(1) },
+            wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        );
+        g.textures.insert(0, white.create_view(&Default::default()));
+    }
+    for key in wanted {
+        if g.pairs.contains_key(&key) {
+            continue;
+        }
+        let color = g.textures.get(&key.0).unwrap_or(&g.textures[&0]);
+        let normal = g.textures.get(&key.1).unwrap_or(&g.textures[&0]);
+        let group = g.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("textures"),
+            layout: &g.bgl_tex,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(color) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(normal) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&g.tex_samp) },
+            ],
+        });
+        g.pairs.insert(key, group);
+    }
+
     let tex = match g.surface.get_current_texture() {
         wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
         _ => {
@@ -563,6 +756,7 @@ pub fn frame(f: &FrameIn) -> bool {
     let draw_runs = |pass: &mut wgpu::RenderPass, runs: &[Run]| {
         for r in runs {
             let Some(m) = g.meshes.get(&r.mesh) else { continue };
+            pass.set_bind_group(1, g.pairs.get(&r.tex).unwrap_or(&g.pairs[&(0, 0)]), &[]);
             pass.set_vertex_buffer(0, m.buf.slice(..));
             pass.draw(0..m.count, r.first..r.first + r.count);
         }
@@ -594,7 +788,8 @@ pub fn frame(f: &FrameIn) -> bool {
             })
             .forget_lifetime();
         pass.set_pipeline(&g.pipes.shadow);
-        pass.set_bind_group(0, &g.bind, &[]);
+        pass.set_bind_group(0, &g.bind_shadow, &[]);
+        pass.set_bind_group(1, &g.pairs[&(0, 0)], &[]);
         pass.set_vertex_buffer(1, g.inst_buf.slice(..));
         draw_runs(&mut pass, &single);
         draw_runs(&mut pass, &double);
@@ -634,6 +829,7 @@ pub fn frame(f: &FrameIn) -> bool {
             })
             .forget_lifetime();
         pass.set_bind_group(0, &g.bind, &[]);
+        pass.set_bind_group(1, &g.pairs[&(0, 0)], &[]);
         pass.set_pipeline(&g.pipes.sky);
         pass.draw(0..3, 0..1);
 
@@ -673,7 +869,5 @@ pub fn frame(f: &FrameIn) -> bool {
 }
 
 pub fn destroy() {
-    if let Ok(mut g) = STATE.lock() {
-        *g = None;
-    }
+    *state() = None;
 }

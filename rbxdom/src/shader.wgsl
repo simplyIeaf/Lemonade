@@ -14,11 +14,16 @@ struct Env {
   lpos: array<vec4<f32>, 8>,
   lcol: array<vec4<f32>, 8>,
   ldir: array<vec4<f32>, 8>,
+  cloud: vec4<f32>,
+  cloud_col: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> env: Env;
 @group(0) @binding(1) var shadow_tex: texture_depth_2d;
 @group(0) @binding(2) var shadow_samp: sampler_comparison;
+@group(1) @binding(0) var tex_c: texture_2d<f32>;
+@group(1) @binding(1) var tex_n: texture_2d<f32>;
+@group(1) @binding(2) var tex_s: sampler;
 
 struct VIn {
   @location(0) pos: vec3<f32>,
@@ -30,6 +35,7 @@ struct VIn {
   @location(6) m3: vec4<f32>,
   @location(7) icol: vec4<f32>,
   @location(8) iparams: vec4<f32>,
+  @location(9) uv: vec2<f32>,
 };
 
 struct VOut {
@@ -39,6 +45,9 @@ struct VOut {
   @location(2) color: vec4<f32>,
   @location(3) params: vec4<f32>,
   @location(4) ls: vec4<f32>,
+  @location(5) uv: vec2<f32>,
+  @location(6) tan: vec3<f32>,
+  @location(7) bit: vec3<f32>,
 };
 
 fn to_wgpu(c: vec4<f32>) -> vec4<f32> {
@@ -68,6 +77,30 @@ fn vs_main(in: VIn) -> VOut {
   o.color = in.icol * in.col;
   o.params = in.iparams;
   o.ls = to_wgpu(env.light_vp * vec4<f32>(w, 1.0));
+  o.uv = in.uv;
+  o.tan = vec3<f32>(1.0, 0.0, 0.0);
+  o.bit = vec3<f32>(0.0, 0.0, 1.0);
+  if (in.iparams.z > 1.5) {
+    let len = vec3<f32>(length(in.m0.xyz), length(in.m1.xyz), length(in.m2.xyz));
+    let an = abs(in.nrm.xyz);
+    let yf = an.y > an.x && an.y > an.z;
+    let xf = !yf && an.x > an.z;
+    let p = in.pos * len + len * 0.5;
+    var lt = vec3<f32>(1.0, 0.0, 0.0);
+    var lb = vec3<f32>(0.0, 1.0, 0.0);
+    if (yf) {
+      o.uv = p.xz;
+      lb = vec3<f32>(0.0, 0.0, 1.0);
+    } else if (xf) {
+      o.uv = p.zy;
+      lt = vec3<f32>(0.0, 0.0, 1.0);
+    } else {
+      o.uv = p.xy;
+    }
+    o.uv = vec2<f32>(o.uv.x, -o.uv.y) * in.iparams.w;
+    o.tan = in.m0.xyz * lt.x + in.m1.xyz * lt.y + in.m2.xyz * lt.z;
+    o.bit = in.m0.xyz * lb.x + in.m1.xyz * lb.y + in.m2.xyz * lb.z;
+  }
   return o;
 }
 
@@ -134,7 +167,17 @@ fn lit_color(in: VOut, front: bool) -> vec3<f32> {
   if (!front) {
     n = -n;
   }
-  let c = in.color.rgb;
+  let tc = textureSample(tex_c, tex_s, in.uv);
+  let tn = textureSample(tex_n, tex_s, in.uv).xyz * 2.0 - vec3<f32>(1.0);
+  var c = in.color.rgb;
+  if (in.params.z > 0.5 && in.params.z < 1.5) {
+    c = mix(c, tc.rgb, tc.a);
+  } else if (in.params.z > 1.5) {
+    c = c * tc.rgb * 1.08;
+    if (in.params.z > 2.5) {
+      n = normalize(normalize(in.tan) * tn.x + normalize(in.bit) * tn.y + n * max(tn.z, 0.25));
+    }
+  }
   var col: vec3<f32>;
   let spec_k = in.params.x;
   if (in.params.y > 0.5) {
@@ -194,6 +237,25 @@ fn hash2(p: vec2<f32>) -> f32 {
   return fract((q.x + q.y) * q.z);
 }
 
+fn vnoise(p: vec2<f32>) -> f32 {
+  let i = floor(p);
+  var f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash2(i), hash2(i + vec2<f32>(1.0, 0.0)), f.x), mix(hash2(i + vec2<f32>(0.0, 1.0)), hash2(i + vec2<f32>(1.0, 1.0)), f.x), f.y);
+}
+
+fn cloud_fbm(p0: vec2<f32>) -> f32 {
+  var p = p0;
+  var v = 0.0;
+  var a = 0.5;
+  for (var i = 0; i < 3; i++) {
+    v += vnoise(p) * a;
+    p = p * 2.02 + vec2<f32>(3.7);
+    a *= 0.5;
+  }
+  return v / 0.875;
+}
+
 @fragment
 fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
   let far = env.inv_vp * vec4<f32>(in.ndc, 1.0, 1.0);
@@ -206,6 +268,15 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
   }
   let sd = max(dot(dir, env.sun_dir.xyz), 0.0);
   col += env.sun_col.rgb * (pow(sd, 900.0) * 3.0 + pow(sd, 60.0) * 0.18 + pow(sd, 6.0) * 0.08) * day;
+  if (env.cloud.z > 0.5 && y > 0.02) {
+    let t = env.cam.w;
+    let cuv = dir.xz / (y + 0.12) * 1.6 * 32.0 * 0.03125 + vec2<f32>(t * 0.004, t * 0.002);
+    let e0 = 0.78 - env.cloud.x * 0.5;
+    let cl = smoothstep(e0, e0 + 0.26, cloud_fbm(cuv * 4.0)) * clamp(env.cloud.y / 0.7, 0.0, 1.4);
+    let fade = smoothstep(0.0, 0.25, y);
+    let ccol = mix(vec3<f32>(0.55, 0.6, 0.7), vec3<f32>(1.0), 0.35 + 0.65 * day) * env.cloud_col.rgb;
+    col = mix(col, ccol * (0.85 + 0.15 * sd), clamp(cl, 0.0, 1.0) * fade * 0.85 * (0.3 + 0.7 * day));
+  }
   if (day < 0.5 && y > 0.0) {
     let st = step(0.997, hash2(floor(dir.xz / (y + 0.3) * 300.0)));
     col += vec3<f32>(st) * (1.0 - day * 2.0) * smoothstep(0.0, 0.3, y);

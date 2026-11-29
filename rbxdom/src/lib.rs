@@ -180,6 +180,7 @@ pub extern "system" fn Java_com_leaf_lemonade_render_WgpuNative_frame<'l>(
     scene: jni::objects::JFloatArray<'l>,
     inst: jni::objects::JFloatArray<'l>,
     mesh: jni::objects::JIntArray<'l>,
+    tex: jni::objects::JIntArray<'l>,
     counts: jni::objects::JIntArray<'l>,
     terrain: jni::objects::JLongArray<'l>,
     lines: jni::objects::JFloatArray<'l>,
@@ -188,6 +189,7 @@ pub extern "system" fn Java_com_leaf_lemonade_render_WgpuNative_frame<'l>(
     let e = floats(&env, &scene);
     let i = floats(&env, &inst);
     let m = ints(&env, &mesh);
+    let x = ints(&env, &tex);
     let c = ints(&env, &counts);
     let t = longs(&env, &terrain);
     let l = floats(&env, &lines);
@@ -199,6 +201,7 @@ pub extern "system" fn Java_com_leaf_lemonade_render_WgpuNative_frame<'l>(
             env: &e,
             inst: &i,
             mesh: &m,
+            tex: &x,
             counts: [c[0].max(0) as usize, c[1].max(0) as usize, c[2].max(0) as usize, c[3].max(0) as usize],
             terrain: &t,
             lines: &l,
@@ -215,4 +218,34 @@ pub extern "system" fn Java_com_leaf_lemonade_render_WgpuNative_destroy<'l>(
     _c: jni::objects::JClass<'l>,
 ) {
     let _ = std::panic::catch_unwind(gpu::destroy);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_leaf_lemonade_render_WgpuNative_lastError<'l>(
+    mut env: jni::JNIEnv<'l>,
+    _c: jni::objects::JClass<'l>,
+) -> jni::sys::jstring {
+    let text = gpu::take_error();
+    env.new_string(text).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_leaf_lemonade_render_WgpuNative_uploadTexture<'l>(
+    env: jni::JNIEnv<'l>,
+    _c: jni::objects::JClass<'l>,
+    id: jni::sys::jint,
+    width: jni::sys::jint,
+    height: jni::sys::jint,
+    rgba: jni::objects::JByteArray<'l>,
+) {
+    let data = env.convert_byte_array(&rgba).unwrap_or_default();
+    let _ = std::panic::catch_unwind(|| gpu::upload_texture(id as u32, width.max(1) as u32, height.max(1) as u32, &data));
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_leaf_lemonade_render_WgpuNative_clearTextures<'l>(
+    _e: jni::JNIEnv<'l>,
+    _c: jni::objects::JClass<'l>,
+) {
+    let _ = std::panic::catch_unwind(gpu::clear_textures);
 }

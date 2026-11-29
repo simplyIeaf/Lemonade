@@ -2581,21 +2581,25 @@ class SceneRenderer(private val studio: Studio) : GLSurfaceView.Renderer {
     private class InstBuf {
         var f = FloatArray(24 * 512)
         var m = IntArray(512)
+        var t = IntArray(1024)
         var n = 0
 
         fun clear() { n = 0 }
 
-        fun add(mesh: Int, model: FloatArray, r: Float, g: Float, b: Float, a: Float, spec: Float, emissive: Float) {
-            if (n == m.size) { f = f.copyOf(f.size * 2); m = m.copyOf(m.size * 2) }
+        fun add(mesh: Int, model: FloatArray, r: Float, g: Float, b: Float, a: Float, spec: Float, emissive: Float,
+                mode: Float = 0f, scale: Float = 0f, colorTex: Int = 0, normalTex: Int = 0) {
+            if (n == m.size) { f = f.copyOf(f.size * 2); m = m.copyOf(m.size * 2); t = t.copyOf(t.size * 2) }
+            t[n * 2] = colorTex; t[n * 2 + 1] = normalTex
             val o = n * 24
             System.arraycopy(model, 0, f, o, 16)
             f[o + 16] = r; f[o + 17] = g; f[o + 18] = b; f[o + 19] = a
-            f[o + 20] = spec; f[o + 21] = emissive; f[o + 22] = 0f; f[o + 23] = 0f
+            f[o + 20] = spec; f[o + 21] = emissive; f[o + 22] = mode; f[o + 23] = scale
             m[n++] = mesh
         }
     }
 
-    private class Translucent(val dist: Float, val mesh: Int, val model: FloatArray, val c: Color3, val a: Float, val spec: Float, val emissive: Float)
+    private class Translucent(val dist: Float, val mesh: Int, val model: FloatArray, val c: Color3, val a: Float, val spec: Float, val emissive: Float,
+                              val mode: Float, val scale: Float, val colorTex: Int, val normalTex: Int)
 
     private val wgSingle = InstBuf()
     private val wgDouble = InstBuf()
@@ -2607,7 +2611,7 @@ class SceneRenderer(private val studio: Studio) : GLSurfaceView.Renderer {
     private val wgTerrain = HashMap<Long, Long>()
     private var wgReady = false
     private var wgFrames = 0
-    private val wgEnv = FloatArray(180)
+    private val wgEnv = FloatArray(188)
     private val wgInv = FloatArray(16)
     private var wgLines = FloatArray(7 * 256)
     private var wgLineCount = 0
@@ -2697,16 +2701,93 @@ class SceneRenderer(private val studio: Studio) : GLSurfaceView.Renderer {
         val total = wgSingle.n + wgDouble.n + wgBlend.n + wgOverlay.n
         val inst = FloatArray(total * 24)
         val ids = IntArray(total)
+        val texIds = IntArray(total * 2)
         var at = 0
         for (b in listOf(wgSingle, wgDouble, wgBlend, wgOverlay)) {
             System.arraycopy(b.f, 0, inst, at * 24, b.n * 24)
             System.arraycopy(b.m, 0, ids, at, b.n)
+            System.arraycopy(b.t, 0, texIds, at * 2, b.n * 2)
             at += b.n
         }
         val counts = intArrayOf(wgSingle.n, wgDouble.n, wgBlend.n, wgOverlay.n)
-        val ok = WgpuNative.frame(wgEnv, inst, ids, counts, terrainKeys, wgLines.copyOf(wgLineCount * 7), shadowFresh)
+        val ok = WgpuNative.frame(wgEnv, inst, ids, texIds, counts, terrainKeys, wgLines.copyOf(wgLineCount * 7), shadowFresh)
         onFrame?.invoke()
         return ok
+    }
+
+    fun wgpuReset() {
+        wgMeshIds.clear(); wgTerrain.clear(); wgBytes = 0; wgTexKeys.clear(); wgBitmapIds.clear(); wgMatIds.clear(); wgVariantIds.clear(); wgNextTex = 1
+    }
+
+    private val wgTexKeys = HashMap<String, Int>()
+    private val wgBitmapIds = java.util.IdentityHashMap<Bitmap, Int>()
+    private val wgMatIds = java.util.IdentityHashMap<MaterialTextures.MatTex, IntArray>()
+    private val wgVariantIds = java.util.IdentityHashMap<Instance, IntArray>()
+    private var wgNextTex = 1
+
+    private fun wgUpload(bmp: Bitmap, repeat: Boolean): Int {
+        wgBitmapIds[bmp]?.let { return it }
+        var src = bmp
+        if (repeat) {
+            fun pot(n: Int): Int { var v = 1; while (v < n && v < 1024) v *= 2; return v }
+            val w = pot(bmp.width); val h = pot(bmp.height)
+            if (w != bmp.width || h != bmp.height) src = Bitmap.createScaledBitmap(bmp, w, h, true)
+        }
+        val w = src.width; val h = src.height
+        val px = IntArray(w * h)
+        src.getPixels(px, 0, w, 0, 0, w, h)
+        val out = ByteArray(w * h * 4)
+        for (i in px.indices) {
+            val c = px[i]
+            out[i * 4] = (c shr 16).toByte(); out[i * 4 + 1] = (c shr 8).toByte(); out[i * 4 + 2] = c.toByte(); out[i * 4 + 3] = (c ushr 24).toByte()
+        }
+        val id = wgNextTex++
+        WgpuNative.uploadTexture(id, w, h, out)
+        wgBitmapIds[bmp] = id
+        return id
+    }
+
+    private fun wgAsset(content: String?): Int {
+        if (content.isNullOrBlank()) return 0
+        wgTexKeys[content]?.let { return it }
+        val bmp: Bitmap? = if (content.startsWith(com.leaf.lemonade.engine.Avatar.TEX_PREFIX)) {
+            com.leaf.lemonade.engine.Avatar.texture(content)
+        } else {
+            val id = AssetFetcher.idOf(content)
+            if (id != null && canDownload()) AssetFetcher.image(id) ?: (if (AssetFetcher.imageFailed(id)) ImageLoader.keyFor(content)?.let { ImageLoader.getKey(it) } else null)
+            else ImageLoader.keyFor(content)?.let { ImageLoader.getKey(it) }
+        }
+        if (bmp == null) return 0
+        val t = wgUpload(bmp, true)
+        wgTexKeys[content] = t
+        return t
+    }
+
+    private fun wgMaterialTextures(p: Instance, mat: Int): IntArray? {
+        val v = variantFor(p)
+        if (v == null) {
+            if (!MaterialTextures.hasTexture(mat)) return null
+            val t = MaterialTextures.get(mat, modernMaterialsNow) ?: return null
+            return wgMatIds.getOrPut(t) {
+                intArrayOf(t.color?.let { wgUpload(it, true) } ?: 0, t.normal?.let { wgUpload(it, true) } ?: 0, java.lang.Float.floatToIntBits(1f / t.studsPerTile))
+            }
+        }
+        wgVariantIds[v]?.let { return it }
+        val colorContent = PartData.content(v, "ColorMap", "ColorMapContent").orEmpty()
+        val normalContent = PartData.content(v, "NormalMap", "NormalMapContent").orEmpty()
+        val spt = ((v["StudsPerTile"] as? Number)?.toFloat() ?: 10f).coerceAtLeast(0.05f)
+        val color = if (colorContent.isNotBlank()) wgAsset(colorContent) else 0
+        val normal = if (normalContent.isNotBlank()) wgAsset(normalContent) else 0
+        val loading = (colorContent.isNotBlank() && color == 0) || (normalContent.isNotBlank() && normal == 0)
+        val baseTex = if (MaterialTextures.hasTexture(mat)) MaterialTextures.get(mat, modernMaterialsNow)?.let { t -> wgMatIds.getOrPut(t) { intArrayOf(t.color?.let { wgUpload(it, true) } ?: 0, t.normal?.let { wgUpload(it, true) } ?: 0, java.lang.Float.floatToIntBits(1f / t.studsPerTile)) } } else null
+        val bits = java.lang.Float.floatToIntBits(1f / spt)
+        val result = when {
+            color != 0 -> intArrayOf(color, normal, bits)
+            colorContent.isBlank() && normal != 0 -> intArrayOf(baseTex?.get(0) ?: 0, normal, bits)
+            else -> baseTex
+        }
+        if (result != null && !loading) wgVariantIds[v] = result
+        return result
     }
 
     private fun wgMeshId(m: Mesh): Int {
@@ -2769,6 +2850,42 @@ class SceneRenderer(private val studio: Studio) : GLSurfaceView.Renderer {
         System.arraycopy(lightPos, 0, e, 84, 32)
         System.arraycopy(lightCol, 0, e, 116, 32)
         System.arraycopy(lightDir, 0, e, 148, 32)
+        val clouds = studio.model.workspace.children.firstOrNull { it.className == "Terrain" }?.children?.firstOrNull { it.className == "Clouds" && it["Enabled"] != false }
+        if (clouds != null) {
+            e[180] = ((clouds["Cover"] as? Number)?.toFloat() ?: 0.5f).coerceIn(0f, 1f)
+            e[181] = ((clouds["Density"] as? Number)?.toFloat() ?: 0.7f).coerceIn(0f, 1f)
+            e[182] = 1f
+            val cc = clouds["Color"] as? Color3 ?: Color3(1f, 1f, 1f)
+            e[184] = cc.r; e[185] = cc.g; e[186] = cc.b
+        } else { e[180] = 0f; e[181] = 0f; e[182] = 0f; e[184] = 1f; e[185] = 1f; e[186] = 1f }
+    }
+
+    private fun wgAddLine(a: Vector3, b: Vector3, r: Float, g: Float, bl: Float, al: Float) {
+        if ((wgLineCount + 2) * 7 > wgLines.size) wgLines = wgLines.copyOf(wgLines.size * 2)
+        var o = wgLineCount * 7
+        wgLines[o] = a.x; wgLines[o + 1] = a.y; wgLines[o + 2] = a.z
+        wgLines[o + 3] = r; wgLines[o + 4] = g; wgLines[o + 5] = bl; wgLines[o + 6] = al
+        o += 7
+        wgLines[o] = b.x; wgLines[o + 1] = b.y; wgLines[o + 2] = b.z
+        wgLines[o + 3] = r; wgLines[o + 4] = g; wgLines[o + 5] = bl; wgLines[o + 6] = al
+        wgLineCount += 2
+    }
+
+    private fun wgBrush() {
+        val at = studio.terrainBrushAt ?: return
+        if (studio.terrainTool == null || studio.isPlaying) return
+        val s = studio.terrainBrushSize
+        if (studio.terrainCube) { wgAddBox(CFrame.at(at), Vector3(s, s, s), 0.35f, 0.8f, 1f, 1f); return }
+        val n = 48
+        for (r in listOf(CFrame.IDENTITY, CFrame.rx((Math.PI / 2).toFloat()), CFrame.rz((Math.PI / 2).toFloat()))) {
+            val cf = CFrame.at(at) * r
+            for (i in 0 until n) {
+                val a0 = Math.PI * 2 * i / n; val a1 = Math.PI * 2 * (i + 1) / n
+                val p0 = cf.pointToWorld(Vector3((kotlin.math.cos(a0) * 0.5 * s).toFloat(), 0f, (kotlin.math.sin(a0) * 0.5 * s).toFloat()))
+                val p1 = cf.pointToWorld(Vector3((kotlin.math.cos(a1) * 0.5 * s).toFloat(), 0f, (kotlin.math.sin(a1) * 0.5 * s).toFloat()))
+                wgAddLine(p0, p1, 0.35f, 0.8f, 1f, 1f)
+            }
+        }
     }
 
     private fun wgAddBox(cf: CFrame, size: Vector3, r: Float, g: Float, b: Float, a: Float) {
@@ -2790,7 +2907,7 @@ class SceneRenderer(private val studio: Studio) : GLSurfaceView.Renderer {
         wgSingle.clear(); wgDouble.clear(); wgBlend.clear(); wgOverlay.clear(); wgLineCount = 0
         val play = studio.play
         val translucent = ArrayList<Translucent>()
-        for (p in studio.renderParts()) {
+        for (p in studio.renderParts()) try {
             val t = PartData.transparency(p)
             if (t >= 0.999f) continue
             if (play?.hiddenInFirstPerson(p) == true) continue
@@ -2811,19 +2928,42 @@ class SceneRenderer(private val studio: Studio) : GLSurfaceView.Renderer {
             setModel(g.cf, g.scale)
             val subs = g.subs
             val list: List<Pair<Mesh, Color3>> = subs ?: listOf(g.mesh to PartData.color(p))
+            var mode = 0f
+            var scale = 0f
+            var colorTex = 0
+            var normalTex = 0
+            if (g.kind == 2) {
+                val t = g.tex?.let { wgAsset(it) } ?: 0
+                if (t != 0) { mode = 1f; colorTex = t }
+            } else if (!negate && subs == null) {
+                val tb = wgMaterialTextures(p, mat)
+                if (tb != null) {
+                    colorTex = tb[0]; normalTex = tb[1]; scale = java.lang.Float.intBitsToFloat(tb[2])
+                    mode = if (normalTex != 0) 3f else 2f
+                }
+            }
+            val tint = if (g.kind == 2) g.tint else null
             for ((sm, col) in list) {
                 val id = wgMeshId(sm)
                 if (id < 0) continue
-                val c = if (negate) NEGATE_COLOR else col
+                var c = if (negate) NEGATE_COLOR else col
+                if (tint != null && mode == 0f) c = Color3(c.r * tint.x, c.g * tint.y, c.b * tint.z)
                 if (blend) {
                     val dx = g.cf.x - cp.x; val dy = g.cf.y - cp.y; val dz = g.cf.z - cp.z
-                    translucent.add(Translucent(dx * dx + dy * dy + dz * dz, id, model.copyOf(), c, alpha, spec, emissive))
-                } else (if (double) wgDouble else wgSingle).add(id, model, c.r, c.g, c.b, 1f, spec, emissive)
+                    translucent.add(Translucent(dx * dx + dy * dy + dz * dz, id, model.copyOf(), c, alpha, spec, emissive, mode, scale, colorTex, normalTex))
+                } else (if (double) wgDouble else wgSingle).add(id, model, c.r, c.g, c.b, 1f, spec, emissive, mode, scale, colorTex, normalTex)
             }
-        }
+        } catch (e: Exception) { wgWarn("part ${p.name}: $e") }
         translucent.sortByDescending { it.dist }
-        for (t in translucent) wgBlend.add(t.mesh, t.model, t.c.r, t.c.g, t.c.b, t.a, t.spec, t.emissive)
-        wgSelection()
+        for (t in translucent) wgBlend.add(t.mesh, t.model, t.c.r, t.c.g, t.c.b, t.a, t.spec, t.emissive, t.mode, t.scale, t.colorTex, t.normalTex)
+        try { wgBrush() } catch (e: Exception) { wgWarn("brush: $e") }
+        try { wgSelection() } catch (e: Exception) { wgWarn("selection: $e") }
+    }
+
+    private val wgWarned = HashSet<String>()
+
+    private fun wgWarn(msg: String) {
+        if (wgWarned.size < 40 && wgWarned.add(msg)) OutputLog.warn("wgpu: $msg")
     }
 
     private fun wgSelection() {
