@@ -70,15 +70,39 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
           git rm -r -q --cached --ignore-unmatch app/src/main/jniLibs
           rm -f app/src/main/jniLibs/*/liblemonade_rbxdom.so app/src/main/jniLibs/*/liblemonade_wgpu.so
           git add -f app/src/main/jniLibs
-          if git diff --cached --quiet; then
-            echo "Native libraries are already up to date"
+
+          RBXDOM_CHANGED=false
+          WGPU_CHANGED=false
+
+          for abi in arm64-v8a armeabi-v7a x86 x86_64; do
+            if ! git diff --cached --quiet -- "app/src/main/jniLibs/$abi/librbxdom.so"; then
+              RBXDOM_CHANGED=true
+            fi
+
+            if ! git diff --cached --quiet -- "app/src/main/jniLibs/$abi/libwgpu.so"; then
+              WGPU_CHANGED=true
+            fi
+          done
+
+          if [ "$RBXDOM_CHANGED" = true ] && [ "$WGPU_CHANGED" = true ]; then
+            COMMIT_MSG="updated libraries"
+          elif [ "$RBXDOM_CHANGED" = true ]; then
+            COMMIT_MSG="updated rbx-dom"
+          elif [ "$WGPU_CHANGED" = true ]; then
+            COMMIT_MSG="updated wgpu"
           else
-            git commit -m "updated libraries"
-            git push
+            echo "Native libraries are already up to date"
+            exit 0
           fi
+
+          echo "Changes detected: $COMMIT_MSG"
+
+          git commit -m "$COMMIT_MSG"
+          git push
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
