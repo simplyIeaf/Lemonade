@@ -84,7 +84,7 @@ fn vs_main(in: VIn) -> VOut {
   o.uv = in.uv;
   o.tan = vec3<f32>(1.0, 0.0, 0.0);
   o.bit = vec3<f32>(0.0, 0.0, 1.0);
-  if (in.iparams.z > 1.5) {
+  if (in.iparams.z > 1.5 && in.iparams.z < 3.5) {
     let len = vec3<f32>(length(in.m0.xyz), length(in.m1.xyz), length(in.m2.xyz));
     let an = abs(in.nrm.xyz);
     let yf = an.y > an.x && an.y > an.z;
@@ -194,6 +194,8 @@ fn lit_color(in: VOut, front: bool) -> vec3<f32> {
   var c = in.color.rgb;
   if (in.params.z > 0.5 && in.params.z < 1.5) {
     c = mix(c, tc.rgb, tc.a);
+  } else if (in.params.z > 3.5) {
+    c = tc.rgb;
   } else if (in.params.z > 1.5) {
     c = c * tc.rgb * 1.08;
     if (in.params.z > 2.5) {

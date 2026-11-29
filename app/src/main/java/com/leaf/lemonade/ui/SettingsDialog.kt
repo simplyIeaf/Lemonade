@@ -77,6 +77,9 @@ object SettingsDialog {
                     val renderers = listOf("wgpu", "OpenGL")
                     table.choice("Renderer", renderers, null, if (Settings.renderer == "wgpu") 0 else 1,
                         "The change applies the next time you close and reopen the app.") { Settings.renderer = if (it == 0) "wgpu" else "gles" }
+                    val msaaSteps = listOf(0, 2, 4, 8)
+                    table.choice("Anti-aliasing (MSAA)", listOf("Off", "2x", "4x", "8x"), null, msaaSteps.indexOf(Settings.msaa).coerceAtLeast(0),
+                        "Smooths jagged edges. Higher values cost more performance. The change applies the next time you close and reopen the app.") { Settings.msaa = msaaSteps[it] }
                     table.toggle("Show FPS", null, Settings.showFps) { Settings.showFps = it }
                     table.toggle("Lighting effects", "Bloom, blur, color correction and sun rays from Lighting (turn off if playtests are slow)", Settings.postEffects) { Settings.postEffects = it }
                     table.toggle("Terrain detail", "Textured-looking smooth terrain instead of flat colors (turn off on slow phones)", Settings.terrainDetail) { Settings.terrainDetail = it }

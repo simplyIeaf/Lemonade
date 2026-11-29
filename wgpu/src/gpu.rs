@@ -317,7 +317,7 @@ fn build_pipes(
     }
 }
 
-pub fn init(window: NativeWindow, width: u32, height: u32) -> Result<String, String> {
+pub fn init(window: NativeWindow, width: u32, height: u32, want: u32) -> Result<String, String> {
     install_hook();
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let handle = AndroidNdkWindowHandle::new(NonNull::new(window.ptr().as_ptr().cast()).ok_or("null window")?);
@@ -342,8 +342,12 @@ pub fn init(window: NativeWindow, width: u32, height: u32) -> Result<String, Str
     .map_err(|e| e.to_string())?;
     let caps = surface.get_capabilities(&adapter);
     let format = caps.formats.iter().copied().find(|f| !f.is_srgb()).unwrap_or(caps.formats[0]);
-    let supports = |f: TextureFormat| adapter.get_texture_format_features(f).flags.sample_count_supported(4);
-    let samples = if supports(format) && supports(DEPTH) { 4 } else { 1 };
+    let supports = |f: TextureFormat, n: u32| adapter.get_texture_format_features(f).flags.sample_count_supported(n);
+    let samples = [8u32, 4, 2]
+        .into_iter()
+        .filter(|&n| n <= want)
+        .find(|&n| supports(format, n) && supports(DEPTH, n))
+        .unwrap_or(1);
     let config = SurfaceConfiguration {
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         format,
@@ -415,7 +419,7 @@ pub fn init(window: NativeWindow, width: u32, height: u32) -> Result<String, Str
         label: Some("texture"),
         mag_filter: wgpu::FilterMode::Linear,
         min_filter: wgpu::FilterMode::Linear,
-        mipmap_filter: wgpu::MipmapFilterMode::Linear,
+        mipmap_filter: wgpu::FilterMode::Linear,
         address_mode_u: wgpu::AddressMode::Repeat,
         address_mode_v: wgpu::AddressMode::Repeat,
         anisotropy_clamp: 4,
@@ -630,7 +634,12 @@ pub fn upload_mesh(id: u32, data: &[f32], stride: usize) {
     for i in 0..n {
         let v = &data[i * stride..(i + 1) * stride];
         let uv = if stride >= 8 { [v[6], v[7]] } else { [0.0, 0.0] };
-        pack_vertex(&mut bytes, [v[0], v[1], v[2]], uv, [v[3], v[4], v[5]], [255, 255, 255, 255]);
+        let col = if stride >= 12 {
+            [0, 1, 2, 3].map(|k| (v[8 + k].clamp(0.0, 1.0) * 255.0 + 0.5) as u8)
+        } else {
+            [255, 255, 255, 255]
+        };
+        pack_vertex(&mut bytes, [v[0], v[1], v[2]], uv, [v[3], v[4], v[5]], col);
     }
     let buf = make_buffer(&g.device, &g.queue, &bytes, BufferUsages::VERTEX);
     g.meshes.insert(id, MeshBuf { buf, count: n as u32 });

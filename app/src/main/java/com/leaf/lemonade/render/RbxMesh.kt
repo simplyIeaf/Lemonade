@@ -12,224 +12,335 @@ import java.util.concurrent.Executors
  * A decoded Roblox mesh: interleaved triangles of position(3) + normal(3) + uv(2), plus its
  * bounding box (in mesh units). UV v follows Roblox (0 = top of the texture).
  */
-class MeshData(val verts: FloatArray, val min: FloatArray, val max: FloatArray) {
+class MeshData(val verts: FloatArray, val min: FloatArray, val max: FloatArray, val colors: FloatArray? = null) {
     val triangles get() = verts.size / 24
     fun size(i: Int) = max[i] - min[i]
     fun center(i: Int) = (max[i] + min[i]) / 2f
 }
 
-/**
- * Reads Roblox's mesh file formats: version 1.00/1.01 (text), 2.00, 3.00/3.01, 4.00/4.01,
- * 5.00 and the chunked 6.00/7.00 files (plain or Draco-compressed COREMESH, see [Draco]).
- */
 object RbxMesh {
     class UnsupportedMesh(msg: String) : Exception(msg)
 
-    fun parse(bytes: ByteArray): MeshData {
-        val head = String(bytes, 0, minOf(bytes.size, 13), Charsets.ISO_8859_1)
-        if (!head.startsWith("version ")) throw UnsupportedMesh("not a mesh file")
-        val ver = head.substring(8, 12)
-        val nl = bytes.indexOf('\n'.code.toByte()).let { if (it < 0) throw UnsupportedMesh("bad header") else it + 1 }
-        return when {
-            ver.startsWith("1.") -> parseV1(String(bytes, Charsets.ISO_8859_1), ver == "1.00")
-            ver == "2.00" -> parseV2(bytes, nl)
-            ver.startsWith("3.") -> parseV3(bytes, nl)
-            ver.startsWith("4.") || ver.startsWith("5.") -> parseV4(bytes, nl)
-            ver.startsWith("6.") || ver.startsWith("7.") -> parseChunked(bytes, nl)
-            else -> throw UnsupportedMesh("mesh version $ver")
-        }
+    private class Vtx(val n: Int) {
+        val pos = FloatArray(n * 3)
+        val nrm = FloatArray(n * 3)
+        val uv = FloatArray(n * 2)
+        val col = ByteArray(n * 4) { -1 }
     }
 
-    private fun build(pos: FloatArray, nrm: FloatArray, uv: FloatArray, faces: IntArray, f0: Int, f1: Int): MeshData {
-        val n = pos.size / 3
-        val out = FloatArray((f1 - f0) * 24)
-        val mn = floatArrayOf(Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE)
-        val mx = floatArrayOf(-Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE)
-        var o = 0
-        for (f in f0 until f1) for (k in 0 until 3) {
-            val v = faces[f * 3 + k]
-            if (v < 0 || v >= n) { o += 8; continue }
-            for (c in 0 until 3) {
-                val p = pos[v * 3 + c]
-                out[o + c] = p
-                if (p < mn[c]) mn[c] = p
-                if (p > mx[c]) mx[c] = p
-            }
-            out[o + 3] = nrm[v * 3]; out[o + 4] = nrm[v * 3 + 1]; out[o + 5] = nrm[v * 3 + 2]
-            out[o + 6] = uv[v * 2]; out[o + 7] = uv[v * 2 + 1]
-            o += 8
-        }
-        var t = 0
-        while (t + 24 <= o) {
-            for (k in 0 until 3) {
-                val b = t + k * 8
-                if (out[b + 3] * out[b + 3] + out[b + 4] * out[b + 4] + out[b + 5] * out[b + 5] < 1e-6f) {
-                    val ax = out[t + 8] - out[t]; val ay = out[t + 9] - out[t + 1]; val az = out[t + 10] - out[t + 2]
-                    val bx = out[t + 16] - out[t]; val by = out[t + 17] - out[t + 1]; val bz = out[t + 18] - out[t + 2]
-                    var nx = ay * bz - az * by; var ny = az * bx - ax * bz; var nz = ax * by - ay * bx
-                    val l = Math.sqrt((nx * nx + ny * ny + nz * nz).toDouble()).toFloat()
-                    if (l > 1e-8f) { nx /= l; ny /= l; nz /= l } else { nx = 0f; ny = 1f; nz = 0f }
-                    out[b + 3] = nx; out[b + 4] = ny; out[b + 5] = nz
+    private fun u8(b: ByteArray, o: Int) = b[o].toInt() and 0xFF
+    private fun u16(b: ByteArray, o: Int) = u8(b, o) or (u8(b, o + 1) shl 8)
+    private fun i32(b: ByteArray, o: Int) = u8(b, o) or (u8(b, o + 1) shl 8) or (u8(b, o + 2) shl 16) or (u8(b, o + 3) shl 24)
+    private fun f32(b: ByteArray, o: Int) = java.lang.Float.intBitsToFloat(i32(b, o))
+
+    private class Rd(val b: ByteArray, var pos: Int = 0) {
+        fun need(n: Int) { if (n < 0 || pos + n > b.size) throw UnsupportedMesh("mesh: truncated header") }
+        fun u8(): Int { need(1); return b[pos++].toInt() and 0xFF }
+        fun u16(): Int { need(2); val v = RbxMesh.u16(b, pos); pos += 2; return v }
+        fun u32(): Long { need(4); val v = RbxMesh.i32(b, pos).toLong() and 0xFFFFFFFFL; pos += 4; return v }
+        fun take(n: Int): Int { need(n); val p = pos; pos += n; return p }
+    }
+
+    private fun checkHeader(declared: Int, min: Int, bodyLen: Int) {
+        if (declared < min) throw UnsupportedMesh("mesh: header size $declared smaller than required $min")
+        if (declared > bodyLen) throw UnsupportedMesh("mesh: truncated header")
+    }
+
+    private fun spanEnd(b: ByteArray, off: Int, count: Long, stride: Int, what: String): Int {
+        val end = off.toLong() + count * stride
+        if (count < 0 || end > b.size) throw UnsupportedMesh("mesh: truncated $what ($count x $stride bytes at offset $off)")
+        return end.toInt()
+    }
+
+    fun parse(bytes: ByteArray): MeshData = parseImpl(bytes)
+
+    private fun parseImpl(bytes: ByteArray): MeshData {
+        if (bytes.size >= 2 && bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte()) {
+            val out = java.io.ByteArrayOutputStream()
+            java.util.zip.GZIPInputStream(java.io.ByteArrayInputStream(bytes)).use { zin ->
+                val buf = ByteArray(65536)
+                var total = 0
+                while (total < 64 * 1024 * 1024) {
+                    val n = zin.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                    total += n
                 }
             }
-            t += 24
+            return parseImpl(out.toByteArray())
         }
-        if (mn[0] > mx[0]) { mn.fill(0f); mx.fill(0f) }
-        return MeshData(out, mn, mx)
-    }
-
-    private fun parseV1(text: String, scaleHalf: Boolean): MeshData {
-        val lines = text.split('\n')
-        val faces = lines.getOrNull(1)?.trim()?.toIntOrNull() ?: throw UnsupportedMesh("bad v1 mesh")
-        val nums = Regex("""\[([^\]]*)]""").findAll(lines.drop(2).joinToString(" ")).map { m -> m.groupValues[1].split(',').map { it.trim().toFloatOrNull() ?: 0f } }.toList()
-        val count = minOf(faces * 3, nums.size / 3)
-        val pos = FloatArray(count * 3); val nrm = FloatArray(count * 3); val uv = FloatArray(count * 2)
-        val s = if (scaleHalf) 0.5f else 1f
-        for (i in 0 until count) {
-            val p = nums[i * 3]; val nn = nums[i * 3 + 1]; val t = nums[i * 3 + 2]
-            for (c in 0 until 3) { pos[i * 3 + c] = p.getOrElse(c) { 0f } * s; nrm[i * 3 + c] = nn.getOrElse(c) { 0f } }
-            uv[i * 2] = t.getOrElse(0) { 0f }; uv[i * 2 + 1] = 1f - t.getOrElse(1) { 0f }
+        val head = String(bytes, 0, minOf(bytes.size, 8), Charsets.ISO_8859_1)
+        if (!head.startsWith("version ")) throw UnsupportedMesh("not a mesh file")
+        val nl = bytes.indexOf('\n'.code.toByte())
+        if (nl < 0) throw UnsupportedMesh("mesh: missing newline after version header")
+        val version = String(bytes, 8, nl - 8, Charsets.ISO_8859_1).trim()
+        val body = bytes.copyOfRange(nl + 1, bytes.size)
+        return when (version) {
+            "1.00" -> parseV1(body, 0.5f)
+            "1.01" -> parseV1(body, 1f)
+            "2.00" -> parseV2(body)
+            "3.00", "3.01" -> parseV3(body)
+            "4.00", "4.01" -> parseV4(body, 24)
+            "5.00" -> parseV4(body, 32)
+            "6.00", "7.00" -> parseChunked(body)
+            else -> throw UnsupportedMesh("mesh: unsupported version \"$version\"")
         }
-        return build(pos, nrm, uv, IntArray(count) { it }, 0, count / 3)
     }
 
-    private fun buf(b: ByteArray, at: Int) = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN).also { it.position(at) }
+    private class Builder(tris: Int) {
+        var pos = FloatArray(minOf(tris * 9, 1 shl 20))
+        var nrm = FloatArray(pos.size)
+        var uv = FloatArray(minOf(tris * 6, 1 shl 20))
+        var col = FloatArray(0)
+        var colN = 0
+        var n = 0
 
-    /** Vertex normals averaged from the faces around each vertex (for meshes stored without normals). */
-    fun smoothNormals(pos: FloatArray, faces: IntArray): FloatArray {
-        val n = FloatArray(pos.size)
-        val nv = pos.size / 3
-        var f = 0
-        while (f + 2 < faces.size) {
-            val a = faces[f]; val b = faces[f + 1]; val c = faces[f + 2]
-            f += 3
-            if (a !in 0 until nv || b !in 0 until nv || c !in 0 until nv) continue
-            val ux = pos[b * 3] - pos[a * 3]; val uy = pos[b * 3 + 1] - pos[a * 3 + 1]; val uz = pos[b * 3 + 2] - pos[a * 3 + 2]
-            val vx = pos[c * 3] - pos[a * 3]; val vy = pos[c * 3 + 1] - pos[a * 3 + 1]; val vz = pos[c * 3 + 2] - pos[a * 3 + 2]
-            val nx = uy * vz - uz * vy; val ny = uz * vx - ux * vz; val nz = ux * vy - uy * vx
-            for (v in intArrayOf(a, b, c)) { n[v * 3] += nx; n[v * 3 + 1] += ny; n[v * 3 + 2] += nz }
+        private fun grow() {
+            if ((n + 3) * 3 > pos.size) {
+                val sz = maxOf(pos.size * 2, 9 * 64)
+                pos = pos.copyOf(sz); nrm = nrm.copyOf(sz); uv = uv.copyOf(sz / 3 * 2)
+            }
         }
-        for (v in 0 until nv) {
-            val l = kotlin.math.sqrt(n[v * 3] * n[v * 3] + n[v * 3 + 1] * n[v * 3 + 1] + n[v * 3 + 2] * n[v * 3 + 2])
-            if (l > 1e-12f) { n[v * 3] /= l; n[v * 3 + 1] /= l; n[v * 3 + 2] /= l } else n[v * 3 + 1] = 1f
+
+        fun push(p: FloatArray, nn: FloatArray?, t: FloatArray) {
+            grow()
+            var fx = (p[4] - p[1]) * (p[8] - p[2]) - (p[5] - p[2]) * (p[7] - p[1])
+            var fy = (p[5] - p[2]) * (p[6] - p[0]) - (p[3] - p[0]) * (p[8] - p[2])
+            var fz = (p[3] - p[0]) * (p[7] - p[1]) - (p[4] - p[1]) * (p[6] - p[0])
+            val fl = Math.sqrt((fx * fx + fy * fy + fz * fz).toDouble()).toFloat()
+            if (fl.isFinite() && fl > 0f && 1f / fl > 0f && (1f / fl).isFinite()) { fx /= fl; fy /= fl; fz /= fl } else { fx = 0f; fy = 1f; fz = 0f }
+            for (k in 0 until 3) {
+                val o = (n + k) * 3
+                pos[o] = p[k * 3]; pos[o + 1] = p[k * 3 + 1]; pos[o + 2] = p[k * 3 + 2]
+                var x = fx; var y = fy; var z = fz
+                if (nn != null) {
+                    val nx = nn[k * 3]; val ny = nn[k * 3 + 1]; val nz = nn[k * 3 + 2]
+                    val l = Math.sqrt((nx * nx + ny * ny + nz * nz).toDouble()).toFloat()
+                    if (l.isFinite() && l > 0f && (1f / l).isFinite()) { x = nx / l; y = ny / l; z = nz / l }
+                }
+                nrm[o] = x; nrm[o + 1] = y; nrm[o + 2] = z
+                uv[(n + k) * 2] = t[k * 2]; uv[(n + k) * 2 + 1] = t[k * 2 + 1]
+            }
+            n += 3
         }
-        return n
-    }
 
-    private class Verts(val pos: FloatArray, val nrm: FloatArray, val uv: FloatArray)
-
-    private fun readVerts(bb: ByteBuffer, n: Int, stride: Int): Verts {
-        val pos = FloatArray(n * 3); val nrm = FloatArray(n * 3); val uv = FloatArray(n * 2)
-        for (i in 0 until n) {
-            val start = bb.position()
-            pos[i * 3] = bb.float; pos[i * 3 + 1] = bb.float; pos[i * 3 + 2] = bb.float
-            nrm[i * 3] = bb.float; nrm[i * 3 + 1] = bb.float; nrm[i * 3 + 2] = bb.float
-            uv[i * 2] = bb.float; uv[i * 2 + 1] = bb.float
-            bb.position(start + stride)
+        fun colors(c: FloatArray) {
+            if (col.size < (colN + 12)) col = col.copyOf(maxOf(col.size * 2, colN + 12, 4096))
+            System.arraycopy(c, 0, col, colN, 12)
+            colN += 12
         }
-        return Verts(pos, nrm, uv)
+
+        fun finish(): MeshData {
+            val out = FloatArray(n * 8)
+            val mn = floatArrayOf(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY)
+            val mx = floatArrayOf(Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY)
+            for (i in 0 until n) {
+                val o = i * 8
+                out[o] = pos[i * 3]; out[o + 1] = pos[i * 3 + 1]; out[o + 2] = pos[i * 3 + 2]
+                out[o + 3] = nrm[i * 3]; out[o + 4] = nrm[i * 3 + 1]; out[o + 5] = nrm[i * 3 + 2]
+                out[o + 6] = uv[i * 2]; out[o + 7] = uv[i * 2 + 1]
+                if (pos[i * 3].isFinite() && pos[i * 3 + 1].isFinite() && pos[i * 3 + 2].isFinite()) {
+                    for (c in 0 until 3) { val v = pos[i * 3 + c]; if (v < mn[c]) mn[c] = v; if (v > mx[c]) mx[c] = v }
+                }
+            }
+            if (!(mn[0].isFinite() && mn[1].isFinite() && mn[2].isFinite() && mx[0].isFinite() && mx[1].isFinite() && mx[2].isFinite())) { mn.fill(0f); mx.fill(0f) }
+            var colors: FloatArray? = null
+            if (colN == n * 4 && colN > 0) {
+                var any = false
+                for (i in 0 until colN) if (col[i] != 1f) { any = true; break }
+                if (any) colors = col.copyOf(colN)
+            }
+            return MeshData(out, mn, mx, colors)
+        }
     }
 
-    private fun readFaces(bb: ByteBuffer, n: Int, stride: Int = 12): IntArray {
-        val f = IntArray(n * 3)
-        for (i in 0 until n) { val s = bb.position(); f[i * 3] = bb.int; f[i * 3 + 1] = bb.int; f[i * 3 + 2] = bb.int; bb.position(s + stride) }
-        return f
+    private fun parseV1(body: ByteArray, scale: Float): MeshData {
+        val text = String(body, Charsets.UTF_8)
+        val nl = text.indexOf('\n')
+        val countLine = if (nl < 0) text else text.substring(0, nl)
+        val rest = if (nl < 0) "" else text.substring(nl + 1)
+        val faceCount = countLine.trim().toIntOrNull() ?: throw UnsupportedMesh("mesh v1: bad face count \"${countLine.trim()}\"")
+        val needed = faceCount.toLong() * 9
+        val groups = ArrayList<FloatArray>()
+        var at = 0
+        while (groups.size < needed) {
+            val s = rest.indexOf('[', at)
+            if (s < 0) break
+            val e = rest.indexOf(']', s + 1)
+            if (e < 0) throw UnsupportedMesh("mesh v1: unterminated '['")
+            val parts = rest.substring(s + 1, e).split(',')
+            groups.add(FloatArray(parts.size) { parts[it].trim().toFloatOrNull() ?: throw UnsupportedMesh("mesh v1: bad number in [${rest.substring(s + 1, e)}]") })
+            at = e + 1
+        }
+        if (groups.size < needed) throw UnsupportedMesh("mesh v1: truncated, expected $needed vector groups, found ${groups.size}")
+        val b = Builder(faceCount)
+        val p = FloatArray(9); val nn = FloatArray(9); val t = FloatArray(6)
+        for (f in 0 until faceCount) {
+            for (k in 0 until 3) {
+                val gp = groups[f * 9 + k * 3]; val gn = groups[f * 9 + k * 3 + 1]; val gt = groups[f * 9 + k * 3 + 2]
+                if (gp.size < 3 || gn.size < 3 || gt.size < 3) throw UnsupportedMesh("mesh v1: vector with fewer than 3 components")
+                for (c in 0 until 3) { p[k * 3 + c] = gp[c] * scale; nn[k * 3 + c] = gn[c] }
+                t[k * 2] = gt[0]; t[k * 2 + 1] = 1f - gt[1]
+            }
+            b.push(p, nn, t)
+        }
+        return b.finish()
     }
 
-    private fun parseV2(b: ByteArray, at: Int): MeshData {
-        val bb = buf(b, at)
-        val hs = bb.short.toInt() and 0xFFFF
-        val vs = bb.get().toInt() and 0xFF
-        val fs = bb.get().toInt() and 0xFF
-        val nv = bb.int; val nf = bb.int
-        bb.position(at + hs)
-        val v = readVerts(bb, nv, vs)
-        val f = readFaces(bb, nf, fs)
-        return build(v.pos, v.nrm, v.uv, f, 0, nf)
+    private fun readVertices(b: ByteArray, off: Int, count: Long, stride: Int): Pair<Vtx, Int> {
+        if (stride < 24) throw UnsupportedMesh("mesh: vertex size $stride too small (need >= 24)")
+        val end = spanEnd(b, off, count, stride, "vertices")
+        val v = Vtx(count.toInt())
+        for (i in 0 until count.toInt()) {
+            val o = off + i * stride
+            v.pos[i * 3] = f32(b, o); v.pos[i * 3 + 1] = f32(b, o + 4); v.pos[i * 3 + 2] = f32(b, o + 8)
+            v.nrm[i * 3] = f32(b, o + 12); v.nrm[i * 3 + 1] = f32(b, o + 16); v.nrm[i * 3 + 2] = f32(b, o + 20)
+            if (stride >= 32) { v.uv[i * 2] = f32(b, o + 24); v.uv[i * 2 + 1] = f32(b, o + 28) }
+            if (stride >= 40) for (k in 0 until 4) v.col[i * 4 + k] = b[o + 36 + k]
+        }
+        return v to end
     }
 
-    private fun parseV3(b: ByteArray, at: Int): MeshData {
-        val bb = buf(b, at)
-        val hs = bb.short.toInt() and 0xFFFF
-        val vs = bb.get().toInt() and 0xFF
-        val fs = bb.get().toInt() and 0xFF
-        bb.short // sizeof LOD offset
-        val nl = bb.short.toInt() and 0xFFFF
-        val nv = bb.int; val nf = bb.int
-        bb.position(at + hs)
-        val v = readVerts(bb, nv, vs)
-        val f = readFaces(bb, nf, fs)
-        val lods = IntArray(nl) { bb.int }
-        val end = if (nl >= 2) lods[1].coerceIn(1, nf) else nf
-        return build(v.pos, v.nrm, v.uv, f, if (nl >= 2) lods[0].coerceIn(0, end) else 0, end)
+    private fun readFaces(b: ByteArray, off: Int, count: Long, stride: Int): Pair<IntArray, Int> {
+        if (stride < 12) throw UnsupportedMesh("mesh: face size $stride too small (need >= 12)")
+        val end = spanEnd(b, off, count, stride, "faces")
+        val f = IntArray(count.toInt() * 3)
+        for (i in 0 until count.toInt()) {
+            val o = off + i * stride
+            f[i * 3] = i32(b, o); f[i * 3 + 1] = i32(b, o + 4); f[i * 3 + 2] = i32(b, o + 8)
+        }
+        return f to end
     }
 
-    private fun parseV4(b: ByteArray, at: Int): MeshData {
-        val bb = buf(b, at)
-        val hs = bb.short.toInt() and 0xFFFF
-        bb.short // lod type
-        val nv = bb.int; val nf = bb.int
-        val nl = bb.short.toInt() and 0xFFFF
-        val nBones = bb.short.toInt() and 0xFFFF
-        bb.position(at + hs)
-        val v = readVerts(bb, nv, 40)
-        if (nBones > 0) bb.position(bb.position() + nv * 8)
-        val f = readFaces(bb, nf)
-        val lods = IntArray(nl) { bb.int }
-        val end = if (nl >= 2) lods[1].coerceIn(1, nf) else nf
-        return build(v.pos, v.nrm, v.uv, f, if (nl >= 2) lods[0].coerceIn(0, end) else 0, end)
+    private fun readLods(b: ByteArray, off: Int, count: Int, stride: Int): LongArray {
+        if (count == 0) return LongArray(0)
+        if (stride < 4) throw UnsupportedMesh("mesh: LOD entry size $stride too small (need >= 4)")
+        spanEnd(b, off, count.toLong(), stride, "LOD offsets")
+        return LongArray(count) { i32(b, off + i * stride).toLong() and 0xFFFFFFFFL }
     }
 
-    private fun parseChunked(b: ByteArray, at: Int): MeshData {
-        val bb = buf(b, at)
-        var core: Verts? = null; var faces: IntArray? = null; var lods: IntArray? = null
-        while (bb.remaining() >= 16) {
-            val nameBytes = ByteArray(8); bb.get(nameBytes)
-            val name = String(nameBytes, Charsets.ISO_8859_1).trimEnd('\u0000')
-            val cver = bb.int
-            val size = bb.int
-            val start = bb.position()
-            if (size < 0 || start + size > b.size) break
-            when (name) {
-                "COREMESH" -> when (cver) {
+    private fun buildLod0(v: Vtx, faces: IntArray, lods: LongArray): MeshData {
+        val nf = faces.size / 3
+        var start = 0; var end = nf
+        if (lods.size >= 2) {
+            val a = minOf(lods[0], nf.toLong()).toInt(); val c = minOf(lods[1], nf.toLong()).toInt()
+            if (a < c) { start = a; end = c }
+        }
+        return buildIndexed(v, faces, start, end)
+    }
+
+    private fun buildIndexed(v: Vtx, faces: IntArray, f0: Int, f1: Int): MeshData {
+        val b = Builder(f1 - f0)
+        val p = FloatArray(9); val nn = FloatArray(9); val t = FloatArray(6); val c = FloatArray(12)
+        for (f in f0 until f1) {
+            for (k in 0 until 3) {
+                val i = faces[f * 3 + k]
+                if (i < 0 || i >= v.n) throw UnsupportedMesh("mesh: face index ${i.toLong() and 0xFFFFFFFFL} out of range (${v.n} vertices)")
+                for (q in 0 until 3) { p[k * 3 + q] = v.pos[i * 3 + q]; nn[k * 3 + q] = v.nrm[i * 3 + q] }
+                t[k * 2] = v.uv[i * 2]; t[k * 2 + 1] = v.uv[i * 2 + 1]
+                for (q in 0 until 4) c[k * 4 + q] = (v.col[i * 4 + q].toInt() and 0xFF) / 255f
+            }
+            b.push(p, nn, t)
+            b.colors(c)
+        }
+        return b.finish()
+    }
+
+    private fun parseV2(b: ByteArray): MeshData {
+        val r = Rd(b)
+        val hs = r.u16(); val vs = r.u8(); val fs = r.u8()
+        val nv = r.u32(); val nf = r.u32()
+        checkHeader(hs, 12, b.size)
+        val (v, off) = readVertices(b, hs, nv, vs)
+        val (f, _) = readFaces(b, off, nf, fs)
+        return buildIndexed(v, f, 0, f.size / 3)
+    }
+
+    private fun parseV3(b: ByteArray): MeshData {
+        val r = Rd(b)
+        val hs = r.u16(); val vs = r.u8(); val fs = r.u8()
+        val ls = r.u16(); val nl = r.u16()
+        val nv = r.u32(); val nf = r.u32()
+        checkHeader(hs, 16, b.size)
+        val (v, o1) = readVertices(b, hs, nv, vs)
+        val (f, o2) = readFaces(b, o1, nf, fs)
+        val lods = readLods(b, o2, nl, ls)
+        return buildLod0(v, f, lods)
+    }
+
+    private fun parseV4(b: ByteArray, minHeader: Int): MeshData {
+        val r = Rd(b)
+        val hs = r.u16(); r.u16()
+        val nv = r.u32(); val nf = r.u32()
+        val nl = r.u16(); val nb = r.u16()
+        checkHeader(hs, minHeader, b.size)
+        var (v, off) = readVertices(b, hs, nv, 40)
+        if (nb > 0) off = spanEnd(b, off, nv, 8, "skinning data")
+        val (f, o2) = readFaces(b, off, nf, 12)
+        val lods = readLods(b, o2, nl, 4)
+        return buildLod0(v, f, lods)
+    }
+
+    private fun parseChunked(b: ByteArray): MeshData {
+        val r = Rd(b)
+        var core: Pair<Vtx, IntArray>? = null
+        var lods = LongArray(0)
+        while (r.pos < b.size) {
+            val h = try { r.take(16) } catch (e: UnsupportedMesh) { throw UnsupportedMesh("mesh: truncated chunk header") }
+            val kind = String(b, h, 8, Charsets.ISO_8859_1).trimEnd('\u0000')
+            val version = i32(b, h + 8)
+            val size = i32(b, h + 12).toLong() and 0xFFFFFFFFL
+            if (size > b.size - r.pos) throw UnsupportedMesh("mesh: truncated $kind chunk ($size bytes declared)")
+            val dataAt = r.pos
+            r.pos += size.toInt()
+            val data = b.copyOfRange(dataAt, dataAt + size.toInt())
+            when {
+                kind == "COREMESH" -> when (version) {
                     1 -> {
-                        val nv = bb.int
-                        core = readVerts(bb, nv, 40)
-                        val nf = bb.int
-                        faces = readFaces(bb, nf)
+                        if (core != null) throw UnsupportedMesh("mesh: duplicate COREMESH chunk")
+                        val c = Rd(data)
+                        val nv = c.u32()
+                        val (v, off) = readVertices(data, c.pos, nv, 40)
+                        val c2 = Rd(data, off)
+                        val nf = try { c2.u32() } catch (e: UnsupportedMesh) { throw UnsupportedMesh("mesh: truncated COREMESH face count") }
+                        val (f, _) = readFaces(data, c2.pos, nf, 12)
+                        core = v to f
                     }
                     2 -> {
-                        // Draco-compressed geometry (what Roblox serves for most meshes now).
-                        val len = bb.int
-                        val m = try { Draco.decode(b, bb.position(), minOf(len, size - 4)) } catch (e: Draco.DracoException) { throw UnsupportedMesh("Draco: ${e.message}") }
-                        val n = m.numPoints
-                        val pos = m.attribute(Draco.POSITION)?.takeIf { it.components == 3 }?.values ?: throw UnsupportedMesh("Draco mesh without positions")
-                        val nrm = m.attribute(Draco.NORMAL)?.takeIf { it.components == 3 }?.values ?: smoothNormals(pos, m.faces)
-                        val uvAtt = m.attribute(Draco.TEX_COORD)
-                        val uv = when {
-                            uvAtt == null || uvAtt.components < 2 -> FloatArray(n * 2)
-                            uvAtt.components == 2 -> uvAtt.values
-                            else -> FloatArray(n * 2) { i -> uvAtt.values[(i / 2) * uvAtt.components + i % 2] }
-                        }
-                        core = Verts(pos, nrm, uv)
-                        faces = m.faces
+                        if (core != null) throw UnsupportedMesh("mesh: duplicate COREMESH chunk")
+                        core = decodeDraco(data)
                     }
-                    else -> throw UnsupportedMesh("mesh chunk version $cver")
+                    else -> throw UnsupportedMesh("mesh: unsupported COREMESH chunk version $version")
                 }
-                "LODS" -> {
-                    bb.short; bb.get()
-                    val n = bb.int
-                    lods = IntArray(n) { bb.int }
+                kind == "LODS" && version == 1 -> {
+                    val c = Rd(data)
+                    c.u16(); c.u8()
+                    val n = c.u32().toInt()
+                    lods = readLods(data, c.pos, n, 4)
                 }
             }
-            bb.position(start + size)
         }
-        val v = core ?: throw UnsupportedMesh("mesh without geometry")
-        val f = faces ?: IntArray(0)
-        val nf = f.size / 3
-        val l = lods
-        val end = if (l != null && l.size >= 2) l[1].coerceIn(1, nf) else nf
-        return build(v.pos, v.nrm, v.uv, f, if (l != null && l.size >= 2) l[0].coerceIn(0, end) else 0, end)
+        val (v, f) = core ?: throw UnsupportedMesh("mesh: no COREMESH chunk")
+        return buildLod0(v, f, lods)
+    }
+
+    private fun decodeDraco(data: ByteArray): Pair<Vtx, IntArray> {
+        if (data.size < 4) throw UnsupportedMesh("mesh: truncated Draco length (COREMESH chunk too small to hold the compressed mesh data size)")
+        val len = i32(data, 0).toLong() and 0xFFFFFFFFL
+        if (4 + len > data.size) throw UnsupportedMesh("mesh: truncated Draco data (Compressed mesh data size exceeds COREMESH chunk size)")
+        val m = try { Draco.decode(data, 4, len.toInt()) } catch (e: Draco.DracoException) { throw UnsupportedMesh("mesh: Draco decode failed: ${e.message}") }
+        val n = m.numPoints
+        fun att(id: Long, comps: Int) = m.attributes.firstOrNull { it.uniqueId == id }?.takeIf { it.components == comps }
+        val pa = att(0, 3); val na = att(1, 3); val ua = att(2, 2); val ca = att(4, 4)
+        if (pa == null || na == null || ua == null || ca == null) throw UnsupportedMesh("mesh: Decoded Draco mesh is missing or has malformed attributes")
+        val v = Vtx(n)
+        for (i in 0 until n) {
+            for (c in 0 until 3) { v.pos[i * 3 + c] = pa.values[i * 3 + c]; v.nrm[i * 3 + c] = na.values[i * 3 + c] }
+            v.uv[i * 2] = ua.values[i * 2]; v.uv[i * 2 + 1] = ua.values[i * 2 + 1]
+            for (k in 0 until 4) v.col[i * 4 + k] = ca.values[i * 4 + k].toInt().toByte()
+        }
+        for (x in m.faces) if (x < 0 || x >= n) throw UnsupportedMesh("mesh: Decoded Draco attribute value out of range")
+        return v to m.faces
     }
 }
 

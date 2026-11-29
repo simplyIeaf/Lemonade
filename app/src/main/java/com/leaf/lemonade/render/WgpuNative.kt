@@ -12,7 +12,7 @@ object WgpuNative {
 
     val available: Boolean get() = loadError == null
 
-    @JvmStatic external fun init(surface: Surface, width: Int, height: Int): String
+    @JvmStatic external fun init(surface: Surface, width: Int, height: Int, samples: Int): String
     @JvmStatic external fun resize(width: Int, height: Int)
     @JvmStatic external fun uploadMesh(id: Int, data: FloatArray, stride: Int)
     @JvmStatic external fun clearMeshes()

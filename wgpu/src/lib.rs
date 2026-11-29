@@ -7,13 +7,14 @@ pub extern "system" fn Java_com_leaf_lemonade_render_WgpuNative_init<'l>(
     surface: jni::objects::JObject<'l>,
     width: jni::sys::jint,
     height: jni::sys::jint,
+    samples: jni::sys::jint,
 ) -> jni::sys::jstring {
     let raw = env.get_raw();
     let surf = surface.as_raw();
     let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let window = unsafe { ndk::native_window::NativeWindow::from_surface(raw.cast(), surf.cast()) };
         match window {
-            Some(w) => gpu::init(w, width.max(1) as u32, height.max(1) as u32),
+            Some(w) => gpu::init(w, width.max(1) as u32, height.max(1) as u32, samples.max(0) as u32),
             None => Err("no native window".to_string()),
         }
     }))

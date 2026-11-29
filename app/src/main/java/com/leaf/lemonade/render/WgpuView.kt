@@ -22,7 +22,7 @@ class WgpuView(ctx: Context, private val renderer: SceneRenderer, private val on
         width = frame.width().coerceAtLeast(1)
         height = frame.height().coerceAtLeast(1)
         val status = try {
-            WgpuNative.init(holder.surface, width, height)
+            WgpuNative.init(holder.surface, width, height, com.leaf.lemonade.core.Settings.activeMsaa)
         } catch (t: Throwable) {
             "error:${t.message}"
         }

@@ -110,7 +110,13 @@ class ViewportView(ctx: Context, private val studio: Studio) : FrameLayout(ctx) 
             }
             // OpenGL ES 3.0 configs first (EGL_OPENGL_ES3_BIT = 0x40), then plain ES 2.0 ones (0x4).
             fun pickAny(samples: Int, depth: Int) = pick(samples, depth, 0x40) ?: pick(samples, depth, 0x4)
-            val c = pickAny(2, 24) ?: pickAny(0, 24) ?: pickAny(2, 16) ?: pickAny(0, 16)
+            val want = Settings.activeMsaa
+            val steps = listOf(8, 4, 2).filter { it <= want }
+            var c: EGLConfig? = null
+            for (st in steps) { c = pickAny(st, 24); if (c != null) break }
+            if (c == null) c = pickAny(0, 24)
+            for (st in steps) { if (c != null) break; c = pickAny(st, 16) }
+            if (c == null) c = pickAny(0, 16)
                 ?: throw IllegalStateException("No suitable EGL config")
             val v = IntArray(1)
             if (egl.eglGetConfigAttrib(display, c, EGL10.EGL_DEPTH_SIZE, v)) depthBits = v[0]

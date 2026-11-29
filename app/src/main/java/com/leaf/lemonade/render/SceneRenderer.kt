@@ -914,7 +914,16 @@ class SceneRenderer(private val studio: Studio) : GLSurfaceView.Renderer {
         gpuMeshes[id]?.let { return it }
         val data = MeshLoader.get(id) ?: return null
         if (data.triangles == 0) return null
-        val m = Meshes.upload(data.verts, 8, GLES20.GL_TRIANGLES)
+        val colors = data.colors
+        val m = if (Meshes.cpuOnly && colors != null) {
+            val n = data.verts.size / 8
+            val arr = FloatArray(n * 12)
+            for (i in 0 until n) {
+                System.arraycopy(data.verts, i * 8, arr, i * 12, 8)
+                System.arraycopy(colors, i * 4, arr, i * 12 + 8, 4)
+            }
+            Meshes.upload(arr, 12, GLES20.GL_TRIANGLES)
+        } else Meshes.upload(data.verts, 8, GLES20.GL_TRIANGLES)
         val g = GpuMesh(m, Vector3(data.center(0), data.center(1), data.center(2)), Vector3(data.size(0), data.size(1), data.size(2)))
         gpuMeshes[id] = g
         return g
@@ -960,7 +969,9 @@ class SceneRenderer(private val studio: Studio) : GLSurfaceView.Renderer {
         if (p.className == "MeshPart") {
             fileMesh(PartData.meshContent(p))?.let { fm ->
                 fun k(a: Float, b: Float) = if (b > 1e-5f) a / b else 1f
-                val sc = Vector3(k(size.x, fm.size.x), k(size.y, fm.size.y), k(size.z, fm.size.z))
+                val initial = p["InitialSize"] as? Vector3
+                val ref = if (initial != null && initial.x > 1e-4f && initial.y > 1e-4f && initial.z > 1e-4f && initial.x.isFinite() && initial.y.isFinite() && initial.z.isFinite()) initial else fm.size
+                val sc = Vector3(k(size.x, ref.x), k(size.y, ref.y), k(size.z, ref.z))
                 // Dynamic heads and most modern hair/accessories keep their texture in a
                 // SurfaceAppearance (ColorMap) instead of TextureID.
                 val tex = partTexOverride[p]
@@ -3284,6 +3295,10 @@ class SceneRenderer(private val studio: Studio) : GLSurfaceView.Renderer {
             when (mat) { 1568 -> alpha = minOf(alpha, 0.45f); 1584 -> alpha = minOf(alpha, 0.5f) }
             if (negate) alpha = minOf(alpha, 0.42f)
             val blend = t > 0.01f || mat == 1568 || mat == 1584 || negate
+            if (p.className == "MeshPart") {
+                val mc = PartData.meshContent(p)
+                if (AssetFetcher.idOf(mc) != null && fileMesh(mc) == null) continue
+            }
             val g = geometry(p)
             val mp = material(mat)
             val spec = (mp[3] + ((p["Reflectance"] as? Number)?.toFloat() ?: 0f).coerceIn(0f, 1f)).coerceIn(0f, 1f)
@@ -3298,7 +3313,12 @@ class SceneRenderer(private val studio: Studio) : GLSurfaceView.Renderer {
             var normalTex = 0
             if (g.kind == 2) {
                 val t = g.tex?.let { wgAsset(it) } ?: 0
-                if (t != 0) { mode = 1f; colorTex = t }
+                if (t != 0) {
+                    val character = p.name in com.leaf.lemonade.engine.Avatar.PARTS || p.name in com.leaf.lemonade.engine.Avatar.R15_PARTS ||
+                        (p.name == "Head" && p.parent?.findFirstChildOfClass("Humanoid") != null)
+                    mode = if (character) 1f else 4f
+                    colorTex = t
+                }
             } else if (!negate && subs == null) {
                 val tb = wgMaterialTextures(p, mat)
                 if (tb != null) {
