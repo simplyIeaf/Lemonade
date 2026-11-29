@@ -12,10 +12,6 @@ jni = "0.21"
 rbx_binary = "3"
 rbx_reflection = "7"
 rbx_reflection_database = "3"
-wgpu = { version = "30", default-features = false, features = ["vulkan", "gles", "wgsl"] }
-ndk = { version = "0.9", features = ["api-level-24"] }
-raw-window-handle = "0.6"
-pollster = "0.4"
 
 [profile.release]
 opt-level = 3

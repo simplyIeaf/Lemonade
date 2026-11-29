@@ -11,12 +11,13 @@ use wgpu::{
 
 const SHADOW_SIZE: u32 = 2048;
 const VERTEX_STRIDE: u64 = 28;
-const INSTANCE_STRIDE: u64 = 96;
-const INSTANCE_FLOATS: usize = 24;
+const INSTANCE_STRIDE: u64 = 160;
+const INSTANCE_FLOATS: usize = 40;
 const LINE_FLOATS: usize = 7;
 pub const ENV_FLOATS: usize = 188;
 const DEPTH: TextureFormat = TextureFormat::Depth32Float;
 const SHADER: &str = include_str!("shader.wgsl");
+const POST_SHADER: &str = include_str!("post.wgsl");
 
 struct MeshBuf {
     buf: Buffer,
@@ -33,7 +34,22 @@ struct Targets {
     depth: TextureView,
 }
 
+struct PostPipes {
+    bright: RenderPipeline,
+    blur: RenderPipeline,
+    comp: RenderPipeline,
+}
+
+struct PostTargets {
+    scene: TextureView,
+    small: [TextureView; 2],
+    sw: u32,
+    sh: u32,
+}
+
 struct Pipes {
+    decal: RenderPipeline,
+    decal_top: RenderPipeline,
     shadow: RenderPipeline,
     sky: RenderPipeline,
     opaque: RenderPipeline,
@@ -65,6 +81,10 @@ pub struct Gpu {
     bind: BindGroup,
     shadow_view: TextureView,
     bind_shadow: BindGroup,
+    post_pipes: PostPipes,
+    bgl_post: wgpu::BindGroupLayout,
+    post_buffers: [Buffer; 3],
+    post_targets: Option<PostTargets>,
     bgl_tex: wgpu::BindGroupLayout,
     tex_samp: wgpu::Sampler,
     textures: HashMap<u32, TextureView>,
@@ -185,6 +205,10 @@ fn build_pipes(
         wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 48, shader_location: 6 },
         wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 64, shader_location: 7 },
         wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 80, shader_location: 8 },
+        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 96, shader_location: 10 },
+        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 112, shader_location: 11 },
+        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 128, shader_location: 12 },
+        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 144, shader_location: 13 },
     ];
     let water_attrs = [vattrs[0], vattrs[1]];
     let line_attrs = [
@@ -266,7 +290,22 @@ fn build_pipes(
         multiview_mask: None,
         cache: None,
     });
+    let premul = wgpu::BlendState {
+        color: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+            operation: wgpu::BlendOperation::Add,
+        },
+        alpha: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+            operation: wgpu::BlendOperation::Add,
+        },
+    };
+    let decal_bias = wgpu::DepthBiasState { constant: -16, slope_scale: -2.0, clamp: 0.0 };
     Pipes {
+        decal: mk("decal", "vs_decal", Some("fs_decal"), &part_buffers, tri, None, depth_state(false, CompareFunction::LessEqual, decal_bias), Some(premul), samples),
+        decal_top: mk("decal top", "vs_decal", Some("fs_decal"), &part_buffers, tri, None, depth_state(false, CompareFunction::Always, no_bias), Some(premul), samples),
         shadow,
         sky: mk("sky", "vs_sky", Some("fs_sky"), &[], tri, None, depth_state(false, CompareFunction::Always, no_bias), None, samples),
         opaque: mk("opaque", "vs_main", Some("fs_opaque"), &part_buffers, tri, Some(wgpu::Face::Back), depth_state(true, CompareFunction::Less, no_bias), None, samples),
@@ -376,7 +415,7 @@ pub fn init(window: NativeWindow, width: u32, height: u32) -> Result<String, Str
         label: Some("texture"),
         mag_filter: wgpu::FilterMode::Linear,
         min_filter: wgpu::FilterMode::Linear,
-        mipmap_filter: wgpu::MipmapFilterMode::Linear,
+        mipmap_filter: wgpu::FilterMode::Linear,
         address_mode_u: wgpu::AddressMode::Repeat,
         address_mode_v: wgpu::AddressMode::Repeat,
         anisotropy_clamp: 4,
@@ -445,10 +484,87 @@ pub fn init(window: NativeWindow, width: u32, height: u32) -> Result<String, Str
         ],
     });
     let pipes = build_pipes(&device, &layout, format, samples);
-    let targets = make_targets(&device, &config, samples);
-    let identity: [f32; INSTANCE_FLOATS] = [
-        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0,
+    let post_entry = |binding: u32| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    };
+    let bgl_post = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("post"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: wgpu::BufferSize::new(80),
+                },
+                count: None,
+            },
+            post_entry(1),
+            post_entry(2),
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
+    });
+    let post_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("post"),
+        bind_group_layouts: &[Some(&bgl_post)],
+        immediate_size: 0,
+    });
+    let post_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("post"),
+        source: wgpu::ShaderSource::Wgsl(POST_SHADER.into()),
+    });
+    let make_post = |entry: &str| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(entry),
+            layout: Some(&post_layout),
+            vertex: wgpu::VertexState {
+                module: &post_module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &post_module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    let post_pipes = PostPipes { bright: make_post("fs_bright"), blur: make_post("fs_blur"), comp: make_post("fs_comp") };
+    let post_buffers = [
+        device.create_buffer(&wgpu::BufferDescriptor { label: Some("post main"), size: 80, usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST, mapped_at_creation: false }),
+        device.create_buffer(&wgpu::BufferDescriptor { label: Some("post h"), size: 80, usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST, mapped_at_creation: false }),
+        device.create_buffer(&wgpu::BufferDescriptor { label: Some("post v"), size: 80, usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST, mapped_at_creation: false }),
     ];
+    let targets = make_targets(&device, &config, samples);
+    let mut identity = [0.0f32; INSTANCE_FLOATS];
+    identity[0] = 1.0;
+    identity[5] = 1.0;
+    identity[10] = 1.0;
+    identity[15] = 1.0;
+    identity[16] = 1.0;
+    identity[17] = 1.0;
+    identity[18] = 1.0;
+    identity[19] = 1.0;
     let ident = make_buffer(&device, &queue, &floats_to_bytes(&identity), BufferUsages::VERTEX);
     let inst_buf = make_buffer(&device, &queue, &[], BufferUsages::VERTEX);
     let line_buf = make_buffer(&device, &queue, &[], BufferUsages::VERTEX);
@@ -466,6 +582,10 @@ pub fn init(window: NativeWindow, width: u32, height: u32) -> Result<String, Str
         bind,
         shadow_view,
         bind_shadow,
+        post_pipes,
+        bgl_post,
+        post_buffers,
+        post_targets: None,
         bgl_tex,
         tex_samp,
         textures: HashMap::new(),
@@ -495,6 +615,7 @@ pub fn resize(width: u32, height: u32) {
             g.config.height = height.max(1);
             g.surface.configure(&g.device, &g.config);
             g.targets = make_targets(&g.device, &g.config, g.samples);
+            g.post_targets = None;
     }
 }
 
@@ -575,6 +696,13 @@ pub fn upload_texture(id: u32, w: u32, h: u32, rgba: &[u8]) {
     g.pairs.retain(|k, _| k.0 != id && k.1 != id);
 }
 
+pub fn drop_texture(id: u32) {
+    if let Some(g) = state().as_mut() {
+        g.textures.remove(&id);
+        g.pairs.retain(|k, _| k.0 != id && k.1 != id);
+    }
+}
+
 pub fn clear_textures() {
     if let Some(g) = state().as_mut() {
         g.textures.clear();
@@ -620,9 +748,10 @@ pub struct FrameIn<'a> {
     pub inst: &'a [f32],
     pub mesh: &'a [i32],
     pub tex: &'a [i32],
-    pub counts: [usize; 4],
+    pub counts: [usize; 6],
     pub terrain: &'a [i64],
     pub lines: &'a [f32],
+    pub post: &'a [f32],
     pub shadow: bool,
 }
 
@@ -658,14 +787,20 @@ pub fn frame(f: &FrameIn) -> bool {
     let mut double: Vec<Run> = Vec::new();
     let mut blend: Vec<Run> = Vec::new();
     let mut overlay: Vec<Run> = Vec::new();
+    let mut decal: Vec<Run> = Vec::new();
+    let mut decal_top: Vec<Run> = Vec::new();
     let a = f.counts[0];
     let b = a + f.counts[1];
     let c = b + f.counts[2];
     let d = c + f.counts[3];
+    let e = d + f.counts[4];
+    let h = e + f.counts[5];
     grouped(f.mesh, f.tex, f.inst, 0..a, &mut packed, &mut single, true);
     grouped(f.mesh, f.tex, f.inst, a..b, &mut packed, &mut double, true);
     grouped(f.mesh, f.tex, f.inst, b..c, &mut packed, &mut blend, false);
     grouped(f.mesh, f.tex, f.inst, c..d, &mut packed, &mut overlay, false);
+    grouped(f.mesh, f.tex, f.inst, d..e, &mut packed, &mut decal, false);
+    grouped(f.mesh, f.tex, f.inst, e..h, &mut packed, &mut decal_top, false);
 
     let inst_bytes = floats_to_bytes(&packed);
     let need = (inst_bytes.len() as u64).max(4);
@@ -743,6 +878,60 @@ pub fn frame(f: &FrameIn) -> bool {
         g.pairs.insert(key, group);
     }
 
+    let post_on = f.post.len() >= 24 && f.post[0] > 0.5;
+    if post_on && g.post_targets.is_none() {
+        let mk = |w: u32, h: u32| {
+            g.device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("post"),
+                    size: wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: g.config.format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
+        let sw = (g.config.width / 4).max(16);
+        let sh = (g.config.height / 4).max(16);
+        let targets = PostTargets { scene: mk(g.config.width, g.config.height), small: [mk(sw, sh), mk(sw, sh)], sw, sh };
+        g.post_targets = Some(targets);
+    }
+    let mut post_groups: Vec<BindGroup> = Vec::new();
+    if post_on {
+        let pt = g.post_targets.as_ref().unwrap();
+        let mut main = [0.0f32; 20];
+        main.copy_from_slice(&f.post[1..21]);
+        let radius = f.post[21];
+        let mut hd = main;
+        hd[16] = radius / pt.sw as f32;
+        hd[17] = 0.0;
+        let mut vd = main;
+        vd[16] = 0.0;
+        vd[17] = radius / pt.sh as f32;
+        g.queue.write_buffer(&g.post_buffers[0], 0, &floats_to_bytes(&main));
+        g.queue.write_buffer(&g.post_buffers[1], 0, &floats_to_bytes(&hd));
+        g.queue.write_buffer(&g.post_buffers[2], 0, &floats_to_bytes(&vd));
+        let group = |buf: &Buffer, a: &TextureView, b: &TextureView| {
+            g.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("post"),
+                layout: &g.bgl_post,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(a) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(b) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&g.tex_samp) },
+                ],
+            })
+        };
+        post_groups.push(group(&g.post_buffers[0], &pt.scene, &pt.scene));
+        post_groups.push(group(&g.post_buffers[1], &pt.small[0], &pt.small[0]));
+        post_groups.push(group(&g.post_buffers[2], &pt.small[1], &pt.small[1]));
+        post_groups.push(group(&g.post_buffers[0], &pt.scene, &pt.small[0]));
+    }
+
     let tex = match g.surface.get_current_texture() {
         wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
         _ => {
@@ -797,9 +986,13 @@ pub fn frame(f: &FrameIn) -> bool {
     }
 
     {
+        let target_view = match (&g.post_targets, post_on) {
+            (Some(pt), true) => &pt.scene,
+            _ => &surface_view,
+        };
         let (view, resolve) = match &g.targets.msaa {
-            Some(m) => (m, Some(&surface_view)),
-            None => (&surface_view, None),
+            Some(m) => (m, Some(target_view)),
+            None => (target_view, None),
         };
         let mut pass = enc
             .begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -841,6 +1034,9 @@ pub fn frame(f: &FrameIn) -> bool {
         pass.set_pipeline(&g.pipes.opaque_double);
         draw_runs(&mut pass, &double);
 
+        pass.set_pipeline(&g.pipes.decal);
+        draw_runs(&mut pass, &decal);
+
         pass.set_pipeline(&g.pipes.blend);
         draw_runs(&mut pass, &blend);
 
@@ -860,8 +1056,41 @@ pub fn frame(f: &FrameIn) -> bool {
         }
 
         pass.set_vertex_buffer(1, g.inst_buf.slice(..));
+        pass.set_pipeline(&g.pipes.decal_top);
+        draw_runs(&mut pass, &decal_top);
+
+        pass.set_vertex_buffer(1, g.inst_buf.slice(..));
         pass.set_pipeline(&g.pipes.overlay);
         draw_runs(&mut pass, &overlay);
+    }
+    if post_on {
+        let pt = g.post_targets.as_ref().unwrap();
+        let mut run = |enc: &mut wgpu::CommandEncoder, target: &TextureView, pipe: &RenderPipeline, group: &BindGroup| {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("post"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(pipe);
+            pass.set_bind_group(0, group, &[]);
+            pass.draw(0..3, 0..1);
+        };
+        if f.post[22] > 0.5 {
+            run(&mut enc, &pt.small[0], &g.post_pipes.bright, &post_groups[0]);
+            for _ in 0..2 {
+                run(&mut enc, &pt.small[1], &g.post_pipes.blur, &post_groups[1]);
+                run(&mut enc, &pt.small[0], &g.post_pipes.blur, &post_groups[2]);
+            }
+        }
+        run(&mut enc, &surface_view, &g.post_pipes.comp, &post_groups[3]);
     }
     g.queue.submit(Some(enc.finish()));
     g.queue.present(tex);

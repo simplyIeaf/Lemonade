@@ -36,6 +36,10 @@ struct VIn {
   @location(7) icol: vec4<f32>,
   @location(8) iparams: vec4<f32>,
   @location(9) uv: vec2<f32>,
+  @location(10) e0: vec4<f32>,
+  @location(11) e1: vec4<f32>,
+  @location(12) e2: vec4<f32>,
+  @location(13) e3: vec4<f32>,
 };
 
 struct VOut {
@@ -101,6 +105,24 @@ fn vs_main(in: VIn) -> VOut {
     o.tan = in.m0.xyz * lt.x + in.m1.xyz * lt.y + in.m2.xyz * lt.z;
     o.bit = in.m0.xyz * lb.x + in.m1.xyz * lb.y + in.m2.xyz * lb.z;
   }
+  return o;
+}
+
+@vertex
+fn vs_decal(in: VIn) -> VOut {
+  var o: VOut;
+  let w = world_of(in);
+  o.world = w;
+  o.clip = to_wgpu(env.vp * vec4<f32>(w, 1.0));
+  o.normal = normal_of(in);
+  o.color = in.icol;
+  o.params = in.iparams;
+  o.ls = vec4<f32>(0.0);
+  let u = dot(in.e0.xyz, w) + in.e0.w;
+  let v = dot(in.e1.xyz, w) + in.e1.w;
+  o.uv = vec2<f32>(u, v);
+  o.tan = in.e2.xyz;
+  o.bit = vec3<f32>(u * in.e3.x + in.e3.z, v * in.e3.y + in.e3.w, 0.0);
   return o;
 }
 
@@ -210,6 +232,24 @@ fn fs_opaque(in: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<
 @fragment
 fn fs_blend(in: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
   return vec4<f32>(lit_color(in, front), in.color.a);
+}
+
+@fragment
+fn fs_decal(in: VOut) -> @location(0) vec4<f32> {
+  let t = textureSample(tex_c, tex_s, in.bit.xy);
+  if (in.uv.x < 0.0 || in.uv.x > 1.0 || in.uv.y < 0.0 || in.uv.y > 1.0) {
+    discard;
+  }
+  let facing = dot(normalize(in.normal), in.tan);
+  if (facing < 0.08) {
+    discard;
+  }
+  let infl = in.params.x;
+  let bright = in.params.y;
+  let diff = max(dot(normalize(in.tan), env.sun_dir.xyz), 0.0);
+  let light = vec3<f32>((env.zenith.w * infl + (1.0 - infl)) * bright) + env.sun_col.rgb * (infl * bright * diff);
+  let k = in.color.a * smoothstep(0.08, 0.3, facing);
+  return vec4<f32>(t.rgb * t.a * in.color.rgb * light, t.a) * k;
 }
 
 @fragment

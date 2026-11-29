@@ -2421,15 +2421,16 @@ class SceneRenderer(private val studio: Studio) : GLSurfaceView.Renderer {
 
     /** One 8-stud tile of the baseplate grid: white border lines on transparent (tiles seamlessly). */
     private fun gridTexture(): Int {
-        if (gridTex == 0) {
-            val s = 256
-            val b = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
-            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = -1; style = Paint.Style.STROKE; strokeWidth = 6f }
-            // Half of each line is in this tile, the other half in the neighbor.
-            Canvas(b).drawRect(0f, 0f, s.toFloat(), s.toFloat(), p)
-            gridTex = upload(b, true)
-        }
+        if (gridTex == 0) gridTex = upload(gridBitmap(), true)
         return gridTex
+    }
+
+    private fun gridBitmap(): Bitmap {
+        val s = 256
+        val b = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = -1; style = Paint.Style.STROKE; strokeWidth = 6f }
+        Canvas(b).drawRect(0f, 0f, s.toFloat(), s.toFloat(), p)
+        return b
     }
 
     private var spawnTex = 0
@@ -2439,7 +2440,12 @@ class SceneRenderer(private val studio: Studio) : GLSurfaceView.Renderer {
      * install, so it's drawn here): a light emblem, a ring with a figure standing in it.
      */
     private fun spawnTexture(): Int {
-        if (spawnTex == 0) {
+        if (spawnTex == 0) spawnTex = upload(spawnBitmap(), false)
+        return spawnTex
+    }
+
+    private fun spawnBitmap(): Bitmap {
+        run {
             val s = 256f
             val b = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
             val c = Canvas(b)
@@ -2455,9 +2461,8 @@ class SceneRenderer(private val studio: Studio) : GLSurfaceView.Renderer {
             c.drawRoundRect(s * 0.605f, s * 0.40f, s * 0.67f, s * 0.57f, s * 0.03f, s * 0.03f, p)
             c.drawRoundRect(s * 0.415f, s * 0.61f, s * 0.49f, s * 0.75f, s * 0.03f, s * 0.03f, p)
             c.drawRoundRect(s * 0.51f, s * 0.61f, s * 0.585f, s * 0.75f, s * 0.03f, s * 0.03f, p)
-            spawnTex = upload(b, false)
+            return b
         }
-        return spawnTex
     }
 
     /** The classic Roblox smile, drawn procedurally. */
@@ -2579,7 +2584,7 @@ class SceneRenderer(private val studio: Studio) : GLSurfaceView.Renderer {
     }
 
     private class InstBuf {
-        var f = FloatArray(24 * 512)
+        var f = FloatArray(40 * 512)
         var m = IntArray(512)
         var t = IntArray(1024)
         var n = 0
@@ -2587,11 +2592,12 @@ class SceneRenderer(private val studio: Studio) : GLSurfaceView.Renderer {
         fun clear() { n = 0 }
 
         fun add(mesh: Int, model: FloatArray, r: Float, g: Float, b: Float, a: Float, spec: Float, emissive: Float,
-                mode: Float = 0f, scale: Float = 0f, colorTex: Int = 0, normalTex: Int = 0) {
+                mode: Float = 0f, scale: Float = 0f, colorTex: Int = 0, normalTex: Int = 0, ex: FloatArray? = null) {
             if (n == m.size) { f = f.copyOf(f.size * 2); m = m.copyOf(m.size * 2); t = t.copyOf(t.size * 2) }
             t[n * 2] = colorTex; t[n * 2 + 1] = normalTex
-            val o = n * 24
+            val o = n * 40
             System.arraycopy(model, 0, f, o, 16)
+            if (ex != null) System.arraycopy(ex, 0, f, o + 24, 16) else java.util.Arrays.fill(f, o + 24, o + 40, 0f)
             f[o + 16] = r; f[o + 17] = g; f[o + 18] = b; f[o + 19] = a
             f[o + 20] = spec; f[o + 21] = emissive; f[o + 22] = mode; f[o + 23] = scale
             m[n++] = mesh
@@ -2605,6 +2611,10 @@ class SceneRenderer(private val studio: Studio) : GLSurfaceView.Renderer {
     private val wgDouble = InstBuf()
     private val wgBlend = InstBuf()
     private val wgOverlay = InstBuf()
+    private val wgDecal = InstBuf()
+    private val wgDecalTop = InstBuf()
+    private val wgExtra = FloatArray(16)
+    private val wgPost = FloatArray(24)
     private val wgMeshIds = java.util.IdentityHashMap<Mesh, Int>()
     private var wgNextId = 1
     private var wgBytes = 0L
@@ -2698,25 +2708,26 @@ class SceneRenderer(private val studio: Studio) : GLSurfaceView.Renderer {
             else nearRaise = 0
             nearPlane = 0.1f * (1 shl nearLevel)
         }
-        val total = wgSingle.n + wgDouble.n + wgBlend.n + wgOverlay.n
-        val inst = FloatArray(total * 24)
+        val groups = listOf(wgSingle, wgDouble, wgBlend, wgOverlay, wgDecal, wgDecalTop)
+        val total = groups.sumOf { it.n }
+        val inst = FloatArray(total * 40)
         val ids = IntArray(total)
         val texIds = IntArray(total * 2)
         var at = 0
-        for (b in listOf(wgSingle, wgDouble, wgBlend, wgOverlay)) {
-            System.arraycopy(b.f, 0, inst, at * 24, b.n * 24)
+        for (b in groups) {
+            System.arraycopy(b.f, 0, inst, at * 40, b.n * 40)
             System.arraycopy(b.m, 0, ids, at, b.n)
             System.arraycopy(b.t, 0, texIds, at * 2, b.n * 2)
             at += b.n
         }
-        val counts = intArrayOf(wgSingle.n, wgDouble.n, wgBlend.n, wgOverlay.n)
-        val ok = WgpuNative.frame(wgEnv, inst, ids, texIds, counts, terrainKeys, wgLines.copyOf(wgLineCount * 7), shadowFresh)
+        val counts = IntArray(6) { groups[it].n }
+        val ok = WgpuNative.frame(wgEnv, inst, ids, texIds, counts, terrainKeys, wgLines.copyOf(wgLineCount * 7), wgPostArray(), shadowFresh)
         onFrame?.invoke()
         return ok
     }
 
     fun wgpuReset() {
-        wgMeshIds.clear(); wgTerrain.clear(); wgBytes = 0; wgTexKeys.clear(); wgBitmapIds.clear(); wgMatIds.clear(); wgVariantIds.clear(); wgNextTex = 1
+        wgMeshIds.clear(); wgTerrain.clear(); wgBytes = 0; wgSurfaces.clear(); wgTexKeys.clear(); wgBitmapIds.clear(); wgMatIds.clear(); wgVariantIds.clear(); wgNextTex = 1
     }
 
     private val wgTexKeys = HashMap<String, Int>()
@@ -2871,6 +2882,358 @@ class SceneRenderer(private val studio: Studio) : GLSurfaceView.Renderer {
         wgLineCount += 2
     }
 
+    private class WgSurf(var tex: Int, var sig: Long, var checked: Float, var used: Float)
+    private val wgSurfaces = java.util.IdentityHashMap<Instance, WgSurf>()
+
+    private fun wgNamed(key: String, make: () -> Bitmap): Int {
+        wgTexKeys[key]?.let { return it }
+        val id = wgUpload(make(), false)
+        wgTexKeys[key] = id
+        return id
+    }
+
+    private fun wgUploadInto(id: Int, bmp: Bitmap) {
+        val w = bmp.width; val h = bmp.height
+        val px = IntArray(w * h)
+        bmp.getPixels(px, 0, w, 0, 0, w, h)
+        val out = ByteArray(w * h * 4)
+        for (i in px.indices) {
+            val c = px[i]
+            out[i * 4] = (c shr 16).toByte(); out[i * 4 + 1] = (c shr 8).toByte(); out[i * 4 + 2] = c.toByte(); out[i * 4 + 3] = (c ushr 24).toByte()
+        }
+        WgpuNative.uploadTexture(id, w, h, out)
+    }
+
+    private fun wgProjected(buf: InstBuf, part: Instance, g: Geo, faceId: Int, texId: Int, tint: Color3, alpha: Float,
+                            us: Float = 1f, vs: Float = 1f, uo: Float = 0f, vo: Float = 0f, infl: Float = 1f, bright: Float = 1f) {
+        val pcf = PartData.cframe(part)
+        val size = PartData.size(part)
+        val (nrm, up) = when (faceId) {
+            0 -> Vector3.X to Vector3.Y
+            1 -> Vector3.Y to Vector3(0f, 0f, -1f)
+            2 -> Vector3.Z to Vector3.Y
+            3 -> Vector3(-1f, 0f, 0f) to Vector3.Y
+            4 -> Vector3(0f, -1f, 0f) to Vector3.Z
+            else -> Vector3(0f, 0f, -1f) to Vector3.Y
+        }
+        val right = up.cross(nrm)
+        fun extent(v: Vector3) = kotlin.math.abs(v.x) * size.x + kotlin.math.abs(v.y) * size.y + kotlin.math.abs(v.z) * size.z
+        val w = extent(right).coerceAtLeast(1e-3f); val h = extent(up).coerceAtLeast(1e-3f)
+        val rW = pcf.vectorToWorld(right); val uW = pcf.vectorToWorld(up); val nW = pcf.vectorToWorld(nrm)
+        val t = pcf.position
+        val ex = wgExtra
+        ex[0] = rW.x / w; ex[1] = rW.y / w; ex[2] = rW.z / w; ex[3] = 0.5f - t.dot(rW) / w
+        ex[4] = -uW.x / h; ex[5] = -uW.y / h; ex[6] = -uW.z / h; ex[7] = 0.5f + t.dot(uW) / h
+        ex[8] = nW.x; ex[9] = nW.y; ex[10] = nW.z; ex[11] = 0f
+        ex[12] = us; ex[13] = vs; ex[14] = uo; ex[15] = vo
+        setModel(g.cf, g.scale)
+        for (m in g.subs?.map { it.first } ?: listOf(g.mesh)) {
+            val id = wgMeshId(m)
+            if (id >= 0) buf.add(id, model, tint.r, tint.g, tint.b, alpha, infl, bright, 0f, 0f, texId, 0, ex)
+        }
+    }
+
+    private fun wgTemplateFace(part: Instance, g: Geo, face: Int, r: Region, tex: Int, tint: Color3) {
+        val x = (r.x + 0.5f) / TW; val y = (r.y + 0.5f) / TH; val w = (r.w - 1f) / TW; val h = (r.h - 1f) / TH
+        if (r.flip) wgProjected(wgDecal, part, g, face, tex, tint, 1f, -w, -h, x + w, y + h)
+        else wgProjected(wgDecal, part, g, face, tex, tint, 1f, w, h, x, y)
+    }
+
+    private fun wgDecals(cp: Vector3) {
+        val decals = studio.renderDecals()
+        val clothing = studio.renderClothing()
+        val guis = studio.renderSurfaceGuis()
+        if (decals.isEmpty() && clothing.isEmpty() && guis.isEmpty() && wgSurfaces.isEmpty()) {
+            if (partTexOverride.isNotEmpty()) partTexOverride = emptyMap()
+            return
+        }
+        val fwd = studio.camera.forward
+        val play = studio.play
+        for (dcl in decals) try {
+            val part = dcl.parent ?: continue
+            if (!part.isA("BasePart") || PartData.transparency(part) >= 0.999f) continue
+            if (play?.hiddenInFirstPerson(part) == true) continue
+            val a = 1f - ((dcl["Transparency"] as? Number)?.toFloat() ?: 0f)
+            if (a <= 0.001f) continue
+            val g = geometry(part)
+            if (!visible(g.cf, g.scale, cp, fwd)) continue
+            val content = PartData.content(dcl, "Texture", "TextureContent", "ColorMap", "ColorMapContent")
+            val isFace = dcl.name == "face" && part.name == "Head" && (content.isNullOrEmpty() || content.startsWith("rbxasset://", true) || ImageLoader.keyFor(content) == null)
+            val tiling = dcl.className == "Texture"
+            val tex = if (isFace) wgNamed("face") { faceBitmap() }
+                else if (AssetFetcher.idOf(content) == BASEPLATE_GRID_ID) wgNamed("grid") { gridBitmap() }
+                else if (content.equals(SPAWN_DECAL, true)) wgNamed("spawn") { spawnBitmap() }
+                else wgAsset(content)
+            if (tex == 0) continue
+            val tint = dcl["Color3"] as? Color3 ?: Color3(1f, 1f, 1f)
+            val faceId = (dcl["Face"] as? EnumValue)?.value ?: 5
+            if (tiling) {
+                val sz = PartData.size(part)
+                val (nrm, up) = when (faceId) {
+                    0 -> Vector3.X to Vector3.Y
+                    1 -> Vector3.Y to Vector3(0f, 0f, -1f)
+                    2 -> Vector3.Z to Vector3.Y
+                    3 -> Vector3(-1f, 0f, 0f) to Vector3.Y
+                    4 -> Vector3(0f, -1f, 0f) to Vector3.Z
+                    else -> Vector3(0f, 0f, -1f) to Vector3.Y
+                }
+                val right = up.cross(nrm)
+                fun extent(v: Vector3) = kotlin.math.abs(v.x) * sz.x + kotlin.math.abs(v.y) * sz.y + kotlin.math.abs(v.z) * sz.z
+                val w = extent(right); val h = extent(up)
+                val su = ((dcl["StudsPerTileU"] as? Number)?.toFloat() ?: 2f).coerceAtLeast(0.01f)
+                val sv = ((dcl["StudsPerTileV"] as? Number)?.toFloat() ?: 2f).coerceAtLeast(0.01f)
+                val ou = (dcl["OffsetStudsU"] as? Number)?.toFloat() ?: 0f
+                val ov = (dcl["OffsetStudsV"] as? Number)?.toFloat() ?: 0f
+                wgProjected(wgDecal, part, g, faceId, tex, tint, a, w / su, h / sv, ou / su, ov / sv)
+            } else wgProjected(wgDecal, part, g, faceId, tex, tint, a)
+        } catch (e: Exception) { wgWarn("decal ${dcl.name}: $e") }
+        try { wgClothing(clothing, cp, fwd) } catch (e: Exception) { wgWarn("clothing: $e") }
+        try { wgSurfaceGuis(guis, cp, fwd) } catch (e: Exception) { wgWarn("surface gui: $e") }
+    }
+
+    private fun wgClothing(list: List<Instance>, cp: Vector3, fwd: Vector3) {
+        if (list.isEmpty()) { if (partTexOverride.isNotEmpty()) partTexOverride = emptyMap(); return }
+        nextOverride = java.util.IdentityHashMap()
+        for ((rig, items) in list.groupBy { it.parent }) {
+            if (rig == null) continue
+            val upper = rig.findFirstChild("UpperTorso")?.takeIf { it.className == "MeshPart" } ?: continue
+            if ((upper["TextureID"]?.toString() ?: "").startsWith(com.leaf.lemonade.engine.Avatar.TEX_PREFIX)) continue
+            r15Clothing(rig, items)
+        }
+        partTexOverride = nextOverride
+        val play = studio.play
+        for (c in list.sortedBy { when (it.className) { "Pants" -> 0; "Shirt" -> 1; else -> 2 } }) {
+            val rig = c.parent ?: continue
+            val torso = rig.findFirstChild("Torso")?.takeIf { it.isA("BasePart") } ?: continue
+            if (PartData.transparency(torso) >= 0.99f) continue
+            if (play?.hiddenInFirstPerson(torso) == true) continue
+            val tg = geometry(torso)
+            if (!visible(tg.cf, tg.scale * 3f, cp, fwd)) continue
+            val content = (c["ShirtTemplate"] ?: c["PantsTemplate"] ?: c["Graphic"])?.toString()
+            val tex = wgAsset(content)
+            if (tex == 0) continue
+            val tint = c["Color3"] as? Color3 ?: Color3(1f, 1f, 1f)
+            if (c.className == "ShirtGraphic") {
+                val sz = PartData.size(torso)
+                val s = minOf(sz.x, sz.y) * 0.98f
+                val k0 = sz.x / s; val k1 = sz.y / s
+                wgProjected(wgDecal, torso, tg, 5, tex, tint, 1f, k0, k1, (1f - k0) / 2f, (1f - k1) / 2f)
+            } else {
+                val shirt = c.className == "Shirt"
+                if (tg.kind == 0) for ((f, r) in torsoRegions) wgTemplateFace(torso, tg, f, r, tex, tint)
+                val limbs = if (shirt) listOf("Right Arm" to rightLimbRegions, "Left Arm" to leftLimbRegions)
+                else listOf("Right Leg" to rightLimbRegions, "Left Leg" to leftLimbRegions)
+                for ((name, regions) in limbs) {
+                    val limb = rig.findFirstChild(name)?.takeIf { it.isA("BasePart") && PartData.transparency(it) < 0.99f } ?: continue
+                    val lg = geometry(limb)
+                    if (lg.kind != 0 || (lg.mesh !== cube && lg.mesh !== r6Limb && lg.mesh !== r6Torso)) continue
+                    for ((f, r) in regions) wgTemplateFace(limb, lg, f, r, tex, tint)
+                }
+            }
+        }
+    }
+
+    private fun wgSurfaceGuis(list: List<Instance>, cp: Vector3, fwd: Vector3) {
+        val painter = surfacePainter
+        var renders = 0
+        if (painter != null) for (sg in list) {
+            if (sg.parent == null || sg["Enabled"] == false) continue
+            val part = (sg["Adornee"] as? Instance)?.takeIf { it.isA("BasePart") } ?: sg.parent?.takeIf { it.isA("BasePart") } ?: continue
+            val g = geometry(part)
+            if (!visible(g.cf, g.scale, cp, fwd)) continue
+            val dist = (g.cf.position - cp).magnitude
+            val maxD = ((sg["MaxDistance"] as? Number)?.toFloat() ?: 0f).let { if (it <= 0f) 450f else minOf(it, 450f) }
+            if (dist > maxD + g.scale.magnitude) continue
+            val faceId = (sg["Face"] as? EnumValue)?.value ?: 5
+            val fq = faceQuad(g, faceId, 0.004f)
+            if (fq.w <= 0.01f || fq.h <= 0.01f) continue
+            val pps = ((sg["PixelsPerStud"] as? Number)?.toFloat() ?: 50f).coerceAtLeast(1f)
+            val cs = sg["CanvasSize"] as? Vector2 ?: Vector2(800f, 600f)
+            val fixed = ((sg["SizingMode"] as? EnumValue)?.value ?: 0) == 0 && sg.props.containsKey("CanvasSize")
+            val cw = if (fixed) cs.x.coerceAtLeast(1f) else fq.w * pps
+            val ch = if (fixed) cs.y.coerceAtLeast(1f) else fq.h * pps
+            val k = minOf(1f, 384f / maxOf(cw, ch))
+            val bw = (cw * k).toInt().coerceIn(8, 1024); val bh = (ch * k).toInt().coerceIn(8, 1024)
+            var e = wgSurfaces[sg]
+            if (e == null || (time - e.checked > 0.5f && renders < 4)) {
+                val sig = signature(sg) * 31 + bw * 7 + bh
+                if (e == null || sig != e.sig) {
+                    if (renders >= 4 && e != null) { e.checked = time } else {
+                        val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+                        try { painter(sg, cw, ch, bmp) } catch (ex: Exception) { OutputLog.warn("SurfaceGui ${sg.name}: ${ex.message}") }
+                        renders++
+                        val id = e?.tex ?: wgNextTex++
+                        wgUploadInto(id, bmp)
+                        bmp.recycle()
+                        if (e == null) { e = WgSurf(id, sig, time, time); wgSurfaces[sg] = e } else { e.sig = sig; e.checked = time }
+                    }
+                } else e.checked = time
+            }
+            val entry = e ?: continue
+            entry.used = time
+            val influence = ((sg["LightInfluence"] as? Number)?.toFloat() ?: 1f).coerceIn(0f, 1f)
+            val bright = ((sg["Brightness"] as? Number)?.toFloat() ?: 1f).coerceIn(0f, 5f)
+            val onTop = sg["AlwaysOnTop"] == true
+            wgProjected(if (onTop) wgDecalTop else wgDecal, part, g, faceId, entry.tex, Color3(1f, 1f, 1f), 1f, infl = influence, bright = bright)
+        }
+        if (wgSurfaces.isNotEmpty()) {
+            val it = wgSurfaces.entries.iterator()
+            while (it.hasNext()) {
+                val (key, v) = it.next()
+                if (time - v.used > 6f || key.parent == null) { WgpuNative.dropTexture(v.tex); it.remove() }
+            }
+        }
+    }
+
+    private fun wgSegment(a: Vector3, b: Vector3, thick: Float, c: Color3, cubeId: Int) {
+        val d = b - a
+        val len = d.magnitude
+        if (len < 1e-4f) return
+        val up = if (kotlin.math.abs(d.y / len) > 0.95f) Vector3.Z else Vector3.Y
+        setModel(CFrame.lookAt((a + b) / 2f, b, up), Vector3(thick, thick, len + thick * 0.5f))
+        wgSingle.add(cubeId, model, c.r, c.g, c.b, 1f, 0.1f, 0f)
+    }
+
+    private fun wgConstraints() {
+        val list = studio.renderConstraints()
+        if (list.isEmpty()) return
+        val cubeId = wgMeshId(cube)
+        if (cubeId < 0) return
+        val cp = studio.view.camPos
+        for (c in list) {
+            if (c.parent == null || c["Visible"] != true || c["Enabled"] == false) continue
+            val p0 = attachmentWorld(c["Attachment0"] as? Instance) ?: continue
+            val p1 = attachmentWorld(c["Attachment1"] as? Instance) ?: continue
+            val mid = (p0 + p1) / 2f
+            val r = (p1 - p0).magnitude / 2f + 2f
+            if (!frustum.sphere(mid.x, mid.y, mid.z, r)) continue
+            val col = (c["Color"] as? BrickColorV)?.color ?: Color3.fromRGB(163, 162, 165)
+            val thick = ((c["Thickness"] as? Number)?.toFloat() ?: 0.1f).coerceIn(0.02f, 5f)
+            val dist = (p1 - p0).magnitude
+            when (c.className) {
+                "RopeConstraint" -> {
+                    val len = ((c["Length"] as? Number)?.toFloat() ?: dist).coerceAtLeast(dist)
+                    val sag = if (len > dist + 0.01f) sqrt((len * len - dist * dist) * 3f / 16f).coerceAtMost(len / 2f) else 0f
+                    val n = if (sag > 0.05f) 14 else 1
+                    var prev = p0
+                    for (i in 1..n) {
+                        val t = i / n.toFloat()
+                        val pt = p0 + (p1 - p0) * t - Vector3(0f, sag * 4f * t * (1f - t), 0f)
+                        wgSegment(prev, pt, thick, col, cubeId); prev = pt
+                    }
+                }
+                "SpringConstraint" -> {
+                    val coils = ((c["Coils"] as? Number)?.toFloat() ?: 8f).coerceIn(0f, 64f)
+                    val rad = ((c["Radius"] as? Number)?.toFloat() ?: 0.4f).coerceIn(0f, 20f)
+                    val axis = (p1 - p0)
+                    if (axis.magnitude < 1e-3f) continue
+                    val f = axis.unit
+                    val side = (if (kotlin.math.abs(f.y) > 0.9f) Vector3.X else Vector3.Y).cross(f).unit
+                    val side2 = f.cross(side).unit
+                    val steps = (coils * 12f).toInt().coerceIn(8, 600)
+                    var prev = p0
+                    for (i in 1..steps) {
+                        val t = i / steps.toFloat()
+                        val ang = t * coils * 2f * Math.PI.toFloat()
+                        val ring = if (t < 0.04f || t > 0.96f) 0f else rad
+                        val pt = p0 + axis * t + side * (cos(ang) * ring) + side2 * (sin(ang) * ring)
+                        wgSegment(prev, pt, thick, col, cubeId); prev = pt
+                    }
+                }
+                else -> wgSegment(p0, p1, thick, col, cubeId)
+            }
+            if ((mid - cp).magnitude < closest) closest = ((mid - cp).magnitude - r).coerceAtLeast(0f)
+        }
+    }
+
+    private fun wgAdornments() {
+        val list = studio.renderAdornments()
+        if (list.isEmpty()) return
+        val cubeId = wgMeshId(cube)
+        val sphereId = wgMeshId(sphere)
+        for (a in list) {
+            if (a.parent == null || a["Visible"] == false || a["Enabled"] == false) continue
+            when (a.className) {
+                "SelectionBox", "SelectionSphere" -> {
+                    val c = a["Color3"] as? Color3 ?: Color3.fromRGB(13, 105, 172)
+                    val alpha = 1f - ((a["Transparency"] as? Number)?.toFloat() ?: 0f)
+                    val w = ((a["LineThickness"] as? Number)?.toFloat() ?: 0.15f)
+                    for (p in adorneeParts(a)) wgAddBox(PartData.cframe(p), PartData.size(p) + Vector3(w, w, w), c.r, c.g, c.b, alpha)
+                }
+                "Highlight" -> {
+                    val parts = adorneeParts(a)
+                    val fill = a["FillColor"] as? Color3 ?: Color3(1f, 0f, 0f)
+                    val fa = 1f - ((a["FillTransparency"] as? Number)?.toFloat() ?: 0.5f)
+                    if (fa > 0.01f) for (p in parts) {
+                        val g = geometry(p)
+                        setModel(g.cf, g.scale)
+                        for (m in g.subs?.map { it.first } ?: listOf(g.mesh)) {
+                            val id = wgMeshId(m)
+                            if (id >= 0) wgBlend.add(id, model, fill.r, fill.g, fill.b, fa * 0.6f, 0f, 1f)
+                        }
+                    }
+                    val oc = a["OutlineColor"] as? Color3 ?: Color3(1f, 1f, 1f)
+                    val oa = 1f - ((a["OutlineTransparency"] as? Number)?.toFloat() ?: 0f)
+                    if (oa > 0.01f) for (p in parts) wgAddBox(PartData.cframe(p), PartData.size(p) * 1.01f, oc.r, oc.g, oc.b, oa)
+                }
+                "Handles", "ArcHandles" -> {
+                    for (t in AdornHandles.tips(a, studio.view)) {
+                        val shaft = t.tip - t.base
+                        val len = shaft.magnitude
+                        if (len > 0.001f && cubeId >= 0) {
+                            val up = if (kotlin.math.abs(t.axis.y) > 0.9f) Vector3.Z else Vector3.Y
+                            setModel(CFrame.lookAt((t.base + t.tip) / 2f, t.tip, up), Vector3(t.radius * 0.35f, t.radius * 0.35f, len))
+                            wgOverlay.add(cubeId, model, t.color.r, t.color.g, t.color.b, 1f, 0f, 1f)
+                        }
+                        val tipId = if (a.className == "Handles" && ((a["Style"] as? EnumValue)?.value ?: 0) == 0) sphereId else cubeId
+                        if (tipId >= 0) {
+                            val dd = t.radius * 2f
+                            setModel(CFrame.at(t.tip), Vector3(dd, dd, dd))
+                            wgOverlay.add(tipId, model, t.color.r, t.color.g, t.color.b, 1f, 0f, 1f)
+                        }
+                    }
+                }
+                "BoxHandleAdornment" -> {
+                    val ad = (a["Adornee"] as? Instance)?.takeIf { it.isA("BasePart") } ?: continue
+                    val c = a["Color3"] as? Color3 ?: Color3(1f, 1f, 1f)
+                    val alpha = 1f - ((a["Transparency"] as? Number)?.toFloat() ?: 0f)
+                    val s = a["Size"] as? Vector3 ?: Vector3(1f, 1f, 1f)
+                    val off = a["CFrame"] as? CFrame ?: CFrame.IDENTITY
+                    setModel(PartData.cframe(ad) * off, s)
+                    if (cubeId >= 0) {
+                        if (a["AlwaysOnTop"] == true && alpha > 0.99f) wgOverlay.add(cubeId, model, c.r, c.g, c.b, 1f, 0f, 1f)
+                        else wgBlend.add(cubeId, model, c.r, c.g, c.b, alpha, 0f, 1f)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun wgPostArray(): FloatArray {
+        val a = wgPost
+        java.util.Arrays.fill(a, 0f)
+        post.read(studio.model.findService("Lighting"), studio.model.workspace["CurrentCamera"] as? Instance)
+        val p = post.params
+        if (!com.leaf.lemonade.core.Settings.postEffects || !p.any) return a
+        a[0] = 1f
+        val th = if (p.bloom > 0f) (0.45f + (p.bloomThreshold - 1f) * 0.18f).coerceIn(0.2f, 0.95f) else 0.82f
+        a[1] = if (p.blur > 0f && p.bloom <= 0f && p.rays <= 0f) -1f else th
+        a[2] = (p.bloom * 0.6f).coerceIn(0f, 3f)
+        a[3] = (p.blur / 20f).coerceIn(0f, 1f)
+        a[5] = p.brightness; a[6] = p.contrast; a[7] = p.saturation
+        a[9] = p.tint.r; a[10] = p.tint.g; a[11] = p.tint.b
+        val facing = studio.camera.forward.dot(sunDir).coerceIn(0f, 1f)
+        val sp = studio.view.project(studio.view.camPos + sunDir * 2000f)
+        val w = studio.view.width.coerceAtLeast(1).toFloat(); val h = studio.view.height.coerceAtLeast(1).toFloat()
+        a[13] = if (sp != null) sp[0] / w else 0.5f
+        a[14] = if (sp != null) sp[1] / h else -0.2f
+        a[15] = (p.rays * 2.2f * (if (sp != null) facing * dayFactor else 0f)).coerceIn(0f, 2f)
+        a[16] = p.raysSpread.coerceIn(0.05f, 1f)
+        a[21] = if (p.blur > 0f && p.bloom <= 0f) (p.blur / 12f).coerceIn(0.5f, 4f) else (p.bloomSize / 24f).coerceIn(0.4f, 3f)
+        a[22] = if (p.needsBright) 1f else 0f
+        return a
+    }
+
     private fun wgBrush() {
         val at = studio.terrainBrushAt ?: return
         if (studio.terrainTool == null || studio.isPlaying) return
@@ -2904,7 +3267,8 @@ class SceneRenderer(private val studio: Studio) : GLSurfaceView.Renderer {
     }
 
     private fun wgCollect(cp: Vector3) {
-        wgSingle.clear(); wgDouble.clear(); wgBlend.clear(); wgOverlay.clear(); wgLineCount = 0
+        wgSingle.clear(); wgDouble.clear(); wgBlend.clear(); wgOverlay.clear(); wgDecal.clear(); wgDecalTop.clear(); wgLineCount = 0
+        refreshVariants()
         val play = studio.play
         val translucent = ArrayList<Translucent>()
         for (p in studio.renderParts()) try {
@@ -2956,6 +3320,9 @@ class SceneRenderer(private val studio: Studio) : GLSurfaceView.Renderer {
         } catch (e: Exception) { wgWarn("part ${p.name}: $e") }
         translucent.sortByDescending { it.dist }
         for (t in translucent) wgBlend.add(t.mesh, t.model, t.c.r, t.c.g, t.c.b, t.a, t.spec, t.emissive, t.mode, t.scale, t.colorTex, t.normalTex)
+        try { wgDecals(cp) } catch (e: Exception) { wgWarn("decals: $e") }
+        try { wgConstraints() } catch (e: Exception) { wgWarn("constraints: $e") }
+        try { wgAdornments() } catch (e: Exception) { wgWarn("adornments: $e") }
         try { wgBrush() } catch (e: Exception) { wgWarn("brush: $e") }
         try { wgSelection() } catch (e: Exception) { wgWarn("selection: $e") }
     }
