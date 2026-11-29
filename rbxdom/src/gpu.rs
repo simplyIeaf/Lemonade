@@ -376,7 +376,7 @@ pub fn init(window: NativeWindow, width: u32, height: u32) -> Result<String, Str
         label: Some("texture"),
         mag_filter: wgpu::FilterMode::Linear,
         min_filter: wgpu::FilterMode::Linear,
-        mipmap_filter: wgpu::FilterMode::Linear,
+        mipmap_filter: wgpu::MipmapFilterMode::Linear,
         address_mode_u: wgpu::AddressMode::Repeat,
         address_mode_v: wgpu::AddressMode::Repeat,
         anisotropy_clamp: 4,
