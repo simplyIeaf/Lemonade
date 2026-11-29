@@ -216,7 +216,7 @@ object RbxMesh {
         if (count == 0) return LongArray(0)
         if (stride < 4) throw UnsupportedMesh("mesh: LOD entry size $stride too small (need >= 4)")
         spanEnd(b, off, count.toLong(), stride, "LOD offsets")
-        return LongArray(count) { i32(b, off + i * stride).toLong() and 0xFFFFFFFFL }
+        return LongArray(count) { i -> i32(b, off + i * stride).toLong() and 0xFFFFFFFFL }
     }
 
     private fun buildLod0(v: Vtx, faces: IntArray, lods: LongArray): MeshData {
