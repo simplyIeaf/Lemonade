@@ -67,7 +67,6 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.material)
     implementation(libs.androidx.recyclerview)
-    implementation(libs.luaj.jse)
     implementation(variantOf(libs.zstd.jni) { artifactType("aar") })
     testImplementation(libs.junit)
     testImplementation(libs.zstd.jni)
