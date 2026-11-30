@@ -10,7 +10,7 @@ import com.leaf.lemonade.model.Vector3
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.luaj.vm2.LuaTable
+import com.leaf.lemonade.luau.LuaTable
 
 /** Edit-mode joints and Animator:StepAnimations, as animation plugins use them. */
 class EditAnimationTest {
