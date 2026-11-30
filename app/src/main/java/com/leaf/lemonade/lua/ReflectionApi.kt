@@ -59,10 +59,8 @@ object ReflectionApi {
 
     private fun load(rt: LuaRuntime): Map<String, JSONObject> {
         if (classes == null) {
-            val text = rt.studio.app.assets.open("api-dump.json").use { String(it.readBytes(), Charsets.UTF_8) }
-            val arr = JSONObject(text).getJSONArray("Classes")
-            val list = ArrayList<JSONObject>(arr.length())
-            for (i in 0 until arr.length()) list.add(arr.getJSONObject(i))
+            val list = ArrayList<JSONObject>()
+            for (ci in DumpApi.classes(rt).values) list.add(ci.raw)
             list.sortBy { it.optString("Name") }
             classes = list
             byName = list.associateBy { it.optString("Name") }

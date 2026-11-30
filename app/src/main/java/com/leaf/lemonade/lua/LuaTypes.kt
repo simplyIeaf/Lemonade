@@ -62,7 +62,7 @@ object LuaTypes {
         set(LuaValue.TOSTRING, fn1 { LuaValue.valueOf(it.touserdata().toString()) })
     }
 
-    private fun meta(cls: Class<*>, typeName: String, index: (Any, String) -> LuaValue?, extra: LuaTable.() -> Unit = {}) {
+    internal fun meta(cls: Class<*>, typeName: String, index: (Any, String) -> LuaValue?, extra: LuaTable.() -> Unit = {}) {
         val mt = LuaTable()
         mt.set("__type", typeName)
         mt.set(LuaValue.INDEX, fn2 { self, key ->
@@ -616,6 +616,8 @@ object LuaTypes {
             set("fromEnum", fnv { a -> wrap(FontValue("rbxasset://fonts/families/${a.arg(1).udOrNull<EnumItemV>()?.name ?: "SourceSansPro"}.json", 400, 0, "")) })
             set("fromName", fnv { a -> wrap(FontValue("rbxasset://fonts/families/${a.arg(1).tojstring()}.json", 400, 0, "")) })
         }
+        LuaMoreTypes.register()
+        LuaMoreTypes.install(g)
         g.set("Enum", enumLib())
     }
 

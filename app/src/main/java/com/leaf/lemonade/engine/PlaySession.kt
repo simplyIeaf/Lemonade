@@ -2084,6 +2084,7 @@ class PlaySession(val studio: Studio, val dm: DataModel) : TreeListener {
         rt.fire(rs, "RenderStepped", LuaValue.valueOf(dt.toDouble()))
         rt.fire(rs, "PreRender", LuaValue.valueOf(dt.toDouble()))
         rt.fire(rs, "Stepped", LuaValue.valueOf(time), LuaValue.valueOf(dt.toDouble()))
+        rt.fire(rs, "PreAnimation", LuaValue.valueOf(dt.toDouble()))
         rt.fire(rs, "PreSimulation", LuaValue.valueOf(dt.toDouble()))
         val t2 = System.nanoTime()
         if (physicsDirty) rebuildPhysics()

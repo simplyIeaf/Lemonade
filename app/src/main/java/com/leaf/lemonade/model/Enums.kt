@@ -90,6 +90,12 @@ object Enums {
         e("CollisionFidelity", "Default" to 0, "Hull" to 1, "Box" to 2, "PreciseConvexDecomposition" to 3)
         e("RenderFidelity", "Automatic" to 0, "Precise" to 1, "Performance" to 2)
         e("FluidFidelity", "Automatic" to 0, "UseCollisionGeometry" to 1, "UsePreciseGeometry" to 2)
+        for ((name, items) in EnumDump.enums) {
+            val cur = get(name)
+            if (cur == null) { put(name, LinkedHashMap(items)); continue }
+            val used = cur.values.toHashSet()
+            for ((k, v) in items) if (k !in cur && v !in used) { cur[k] = v; used.add(v) }
+        }
     }
 
     /** Which enum type a property uses, for display and Lua conversion. */

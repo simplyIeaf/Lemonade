@@ -50,6 +50,10 @@ object RobloxServices {
             "IsLoaded" -> LuaValue.TRUE
             "GetJobsInfo" -> LuaTable()
             "SetPlaceId", "GetObjects" -> LuaValue.NONE
+            "GetLogHistory", "ClearOutput" -> LogApi.call(rt, name) ?: LuaValue.NONE
+            "QueryDescendants" -> StyleApi.query(rt, inst, a)
+            "SmoothDamp" -> StepApi.smoothDamp(rt, a)
+            "BindToSimulation", "BindToAnimation" -> StepApi.bind(rt, inst, name, a)
             // ------------------------------------------------ RunService
             "IsStudio" -> LuaValue.TRUE
             "IsRunning", "IsRunMode" -> LuaValue.valueOf(rt.isPlay)
@@ -101,8 +105,22 @@ object RobloxServices {
             "GetPlayers" -> LuaTable().also { t -> play?.player?.let { t.insert(0, rt.wrap(it)) } }
             "GetPlayerFromCharacter" -> rt.wrap(if (play != null && a2.udOrNull<Instance>() === play.character) play.player else null)
             "GetPlayerByUserId" -> rt.wrap(play?.player?.takeIf { (it["UserId"] as? Number)?.toLong() == a2.tolong() })
-            "GetUserIdFromNameAsync" -> LuaValue.valueOf(1)
-            "GetNameFromUserIdAsync" -> LuaValue.valueOf("Player1")
+            "GetUserIdFromNameAsync" -> {
+                val n = a2.checkjstring()
+                webLookup(rt, {
+                    val body = org.json.JSONObject().put("usernames", org.json.JSONArray().put(n)).put("excludeBannedUsers", false).toString()
+                    val (code, bytes) = com.leaf.lemonade.net.Http.request("https://users.roblox.com/v1/usernames/users", "POST", mapOf("Content-Type" to "application/json"), body)
+                    val arr = if (code in 200..299) org.json.JSONObject(String(bytes)).optJSONArray("data") else null
+                    if (arr != null && arr.length() > 0) LuaValue.valueOf(arr.getJSONObject(0).getLong("id").toDouble()) else null
+                }) { throw LuaError("Players:GetUserIdFromNameAsync() failed because \"$n\" is not a valid username") }
+            }
+            "GetNameFromUserIdAsync" -> {
+                val id = a2.tolong()
+                webLookup(rt, {
+                    val (code, bytes) = com.leaf.lemonade.net.Http.request("https://users.roblox.com/v1/users/$id")
+                    if (code in 200..299) LuaValue.valueOf(org.json.JSONObject(String(bytes)).getString("name")) else null
+                }) { throw LuaError("Players:GetNameFromUserIdAsync() failed because \"$id\" is not a valid UserId") }
+            }
             "GetUserThumbnailAsync" -> LuaValue.varargsOf(LuaValue.valueOf("rbxasset://textures/ui/GuiImagePlaceholder.png"), LuaValue.TRUE)
             "GetHumanoidDescriptionFromUserId" -> rt.wrap(InstanceFactory.create("HumanoidDescription"))
             // ------------------------------------------------ Player
@@ -321,6 +339,15 @@ object RobloxServices {
                 PluginApi.call(rt, inst, name, a)
             else -> LuaValue.NONE
         }
+    }
+
+    fun webLookup(rt: LuaRuntime, fetch: () -> LuaValue?, missing: () -> LuaValue): LuaValue {
+        val co = rt.currentCoroutine() ?: return fetch() ?: missing()
+        Thread {
+            val v = try { fetch() } catch (_: Exception) { null }
+            rt.mainQueue.add { rt.resume(co, v ?: try { missing() } catch (_: LuaError) { LuaValue.NIL }) }
+        }.start()
+        yieldNow()
     }
 
     /**

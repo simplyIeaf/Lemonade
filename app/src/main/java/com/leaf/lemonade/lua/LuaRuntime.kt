@@ -62,7 +62,7 @@ class LuaRuntime(val studio: Studio, val dm: DataModel, val isPlay: Boolean) {
     val sharedTable = LuaTable()
     private var resumeStart = 0L
 
-    private val directEvents = setOf("Heartbeat", "RenderStepped", "Stepped", "PreSimulation", "PostSimulation", "PreRender", "Changed", "AttributeChanged")
+    private val directEvents = setOf("Heartbeat", "RenderStepped", "Stepped", "PreSimulation", "PostSimulation", "PreRender", "PreAnimation", "Changed", "AttributeChanged")
 
     val treeListener = object : TreeListener {
         override fun childAdded(parent: Instance, child: Instance) {
@@ -373,8 +373,11 @@ class LuaRuntime(val studio: Studio, val dm: DataModel, val isPlay: Boolean) {
 
     // ------------------------------------------------------------ frame
 
+    @Volatile var frameDt = 1.0 / 60.0
+
     fun step(dt: Double) {
         if (stopped) return
+        frameDt = dt
         time += dt
         vm.maintenance()
         while (true) { val job = mainQueue.poll() ?: break; job() }

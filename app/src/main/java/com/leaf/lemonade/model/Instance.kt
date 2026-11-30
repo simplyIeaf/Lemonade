@@ -387,6 +387,7 @@ object ClassDb {
         p("UIConstraint", "UIAspectRatioConstraint", "UISizeConstraint", "UITextSizeConstraint")
         p("UIComponent", "UIFlexItem", "UIDragDetector")
         p("ValueBase", "IntConstrainedValue", "DoubleConstrainedValue")
+        for ((c, base) in ClassHierarchy.parents) if (c != "Instance" && c != "Object") putIfAbsent(c, base)
     }
 
     fun superclass(c: String): String? = parents[c] ?: if (c == "Instance") null else if (isServiceName(c)) "Instance" else "Instance"
@@ -425,7 +426,9 @@ object ClassDb {
         "AvatarChatService", "AudioFocusService", "ExperienceService", "MatchmakingService", "QueueService", "EncodingService", "ReflectionService",
     )
 
-    fun isServiceName(n: String) = n in serviceNames || n in otherServices
+    fun isServiceName(n: String) = n in serviceNames || n in otherServices || n in ClassHierarchy.services
+
+    fun isNotCreatable(n: String) = n in ClassHierarchy.notCreatable
 
     /** Classes offered by "Insert Object" (Studio's list: parts, scripts, GUI, effects, constraints, sound...). */
     val insertable = listOf(

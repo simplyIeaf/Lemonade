@@ -175,7 +175,7 @@ object RobloxGlobals {
         val instLib = LuaTable()
         instLib.set("new", fnv { a ->
             val cls = a.arg(1).checkjstring()
-            if (ClassDb.isServiceName(cls) || cls in setOf("DataModel", "Player", "PlayerGui")) throw LuaError("Unable to create an Instance of type \"$cls\"")
+            if (ClassDb.isServiceName(cls) || ClassDb.isNotCreatable(cls) || cls in setOf("DataModel", "Player", "PlayerGui")) throw LuaError("Unable to create an Instance of type \"$cls\"")
             val i = InstanceFactory.create(cls)
             a.arg(2).udOrNull<Instance>()?.let { i.setParent(it) }
             rt.wrap(i)

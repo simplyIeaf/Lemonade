@@ -25,7 +25,7 @@ class InstanceApi(val rt: LuaRuntime) {
         "FindFirstAncestorWhichIsA", "FindFirstDescendant", "WaitForChild", "GetChildren", "GetDescendants", "IsA", "IsDescendantOf",
         "IsAncestorOf", "Destroy", "Remove", "Clone", "ClearAllChildren", "GetFullName", "GetAttribute", "SetAttribute", "GetAttributes",
         "GetAttributeChangedSignal", "GetPropertyChangedSignal", "GetService", "FindService", "GetTags", "HasTag", "AddTag", "RemoveTag",
-        "GetActor", "GetDebugId", "IsPropertyModified", "ResetPropertyToDefault",
+        "GetActor", "GetDebugId", "IsPropertyModified", "ResetPropertyToDefault", "QueryDescendants",
     )
 
     private val classMethods: Map<String, Set<String>> = ExtraServices.methods + mapOf(
@@ -50,8 +50,8 @@ class InstanceApi(val rt: LuaRuntime) {
             "GetUserThumbnailAsync", "GetHumanoidDescriptionFromUserId"),
         "Player" to setOf("Kick", "LoadCharacter", "GetMouse", "IsInGroup", "GetRankInGroup", "GetRoleInGroup", "DistanceFromCharacter",
             "IsFriendsWith", "HasAppearanceLoaded", "GetJoinData", "ClearCharacterAppearance", "GetNetworkPing"),
-        "RunService" to setOf("IsStudio", "IsRunning", "IsServer", "IsClient", "IsEdit", "IsRunMode", "BindToRenderStep", "UnbindFromRenderStep"),
-        "TweenService" to setOf("Create", "GetValue"),
+        "RunService" to setOf("IsStudio", "IsRunning", "IsServer", "IsClient", "IsEdit", "IsRunMode", "BindToRenderStep", "UnbindFromRenderStep", "BindToSimulation", "BindToAnimation"),
+        "TweenService" to setOf("Create", "GetValue", "SmoothDamp"),
         "Debris" to setOf("AddItem", "addItem"),
         "HttpService" to setOf("JSONEncode", "JSONDecode", "GenerateGUID", "UrlEncode", "GetAsync", "PostAsync", "RequestAsync"),
         "CollectionService" to setOf("GetTagged", "AddTag", "RemoveTag", "HasTag", "GetTags", "GetInstanceAddedSignal", "GetInstanceRemovedSignal", "GetAllTags"),
@@ -104,6 +104,7 @@ class InstanceApi(val rt: LuaRuntime) {
         "StudioService" to setOf("GetUserId", "PromptImportFile"),
         "RbxAnalyticsService" to setOf("GetSessionId", "GetClientId", "GetPlaySessionId", "ReportStats", "SendEventDeferred", "SendEventImmediately",
             "ReportCounter", "ReportInfluxSeries", "TrackEvent", "FireLogEvent", "SetRBXEvent"),
+        "LogService" to setOf("GetLogHistory", "ClearOutput"),
         "DataModel" to setOf("BindToClose", "IsLoaded", "GetJobsInfo", "SetPlaceId", "GetObjects"),
     )
 
@@ -469,7 +470,11 @@ class InstanceApi(val rt: LuaRuntime) {
             val v = getK(inst, key)
             return rt.toLua(v, inst, PropNames.resolve(inst, key))
         }
-        if (key in events) {
+        if (inst.className == "LogService" && key == "MessageOut") { LogApi.hook(rt, inst); return signal(inst, key) }
+        DumpApi.method(rt, inst.className, key)?.let { m ->
+            return methodCache.getOrPut("dump:" + inst.className + ":" + key) { fnv { DumpApi.methodResult(m) } }
+        }
+        if (key in events || DumpApi.hasEvent(rt, inst.className, key)) {
             // Our event list isn't per class, so a child with the same name (Roact's
             // PropMarkers.Event, a Folder called "Changed"...) wins over class-specific event names.
             if (key !in universalEvents) inst.findFirstChild(key)?.let { return rt.wrap(it) }
@@ -483,7 +488,8 @@ class InstanceApi(val rt: LuaRuntime) {
         // "is this a text object?").
         MEMBER_OWNERS[key]?.let { owners -> if (owners.none { inst.isA(it) }) throw LuaError("$key is not a valid member of ${inst.className} \"${inst.fullName()}\"") }
         if (inst.className in ExtraServices.noop) return methodCache.getOrPut("__noop") { fnv { LuaValue.NONE } }
-        // Our class/property database is incomplete, so unknown members read as nil instead of erroring.
+        DumpApi.property(rt, inst.className, key)?.let { return DumpApi.propertyDefault(it) }
+        if (DumpApi.classes(rt).containsKey(inst.className)) throw LuaError("$key is not a valid member of ${inst.className} \"${inst.fullName()}\"")
         if (warnedMissing.add(inst.className + "." + key)) OutputLog.warn("$key is not a known member of ${inst.className} (treated as nil)")
         return LuaValue.NIL
     }
@@ -504,6 +510,9 @@ class InstanceApi(val rt: LuaRuntime) {
             // In edit mode the joint moves its Part1 like Studio does (animation plugins pose rigs this way).
             if (rt.play == null) rt.studio.editAnim.setTransform(inst, cf)
             return
+        }
+        if (!inst.props.containsKey(key) && !hasK(inst, key) && DumpApi.classes(rt).containsKey(inst.className) && DumpApi.property(rt, inst.className, key) == null) {
+            throw LuaError("$key is not a valid member of ${inst.className} \"${inst.fullName()}\"")
         }
         val type = typeHint(inst, key)
         val kv = try {
@@ -852,9 +861,9 @@ class InstanceApi(val rt: LuaRuntime) {
             "ClearAllChildren" -> { inst.children.toList().forEach { if (!it.isService) it.destroy() }; LuaValue.NONE }
             "GetFullName" -> LuaValue.valueOf(inst.fullName())
             "GetDebugId" -> LuaValue.valueOf(Integer.toHexString(System.identityHashCode(inst)))
-            "GetActor" -> LuaValue.NIL
-            "IsPropertyModified" -> LuaValue.FALSE
-            "ResetPropertyToDefault" -> LuaValue.NONE
+            "GetActor" -> { var p: Instance? = inst; while (p != null && !p.isA("Actor")) p = p.parent; rt.wrap(p) }
+            "IsPropertyModified" -> PropertyApi.isModified(rt, inst, a)
+            "ResetPropertyToDefault" -> PropertyApi.reset(rt, inst, a)
             "GetAttribute" -> { Attributes.load(inst); rt.toLua(inst.attributes[a2.checkjstring()]) }
             "GetAttributes" -> {
                 Attributes.load(inst)
@@ -876,7 +885,14 @@ class InstanceApi(val rt: LuaRuntime) {
                 if (inst.className == "UserSettings") return inst.children.firstOrNull { it.className == n || it.name == n }?.let { rt.wrap(it) } ?: LuaValue.NIL
                 val dm = inst as? DataModel ?: rt.dm
                 if (name == "FindService") rt.wrap(dm.findService(n))
-                else rt.wrap(dm.findService(n) ?: dm.getService(n).also { if (n !in ClassDb.serviceNames) it.archivable = false })
+                else {
+                    dm.findService(n)?.let { return rt.wrap(it) }
+                    if (!ClassDb.isServiceName(n)) {
+                        if (!DumpApi.classes(rt).containsKey(n)) throw LuaError("'$n' is not a valid Service name")
+                        return LuaValue.NIL
+                    }
+                    rt.wrap(dm.getService(n).also { if (n !in ClassDb.serviceNames) it.archivable = false })
+                }
             }
             "GetTags" -> { val t = LuaTable(); tags(inst).forEach { t.insert(0, LuaValue.valueOf(it)) }; t }
             "HasTag" -> LuaValue.valueOf(a2.checkjstring() in tags(inst))
