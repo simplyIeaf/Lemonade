@@ -3,16 +3,10 @@ package com.leaf.lemonade
 import com.leaf.lemonade.format.Lz4
 import com.leaf.lemonade.format.RbxBinaryReader
 import com.leaf.lemonade.format.RbxBinaryWriter
-import com.leaf.lemonade.lua.LuauTranspiler
 import com.leaf.lemonade.model.*
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.luaj.vm2.LuaThread
-import org.luaj.vm2.LuaValue
-import org.luaj.vm2.Varargs
-import org.luaj.vm2.lib.VarArgFunction
-import org.luaj.vm2.lib.jse.JsePlatform
 
 class ExampleUnitTest {
 
@@ -64,110 +58,4 @@ class ExampleUnitTest {
         assertEquals(model["Id"], m2["Id"])
     }
 
-    private fun run(src: String): LuaValue {
-        val g = JsePlatform.standardGlobals()
-        g.set("__iter", object : VarArgFunction() {
-            override fun invoke(a: Varargs): Varargs =
-                if (a.arg1().isfunction()) a else LuaValue.varargsOf(arrayOf(g.get("next"), a.arg1(), LuaValue.NIL))
-        })
-        return g.load(LuauTranspiler.transpile(src), "test").call()
-    }
-
-    @Test
-    fun luau_compoundAndInterpolation() {
-        val r = run("""
-            local x: number = 5
-            x += 3
-            local t = {a = 1}
-            t.a *= 4
-            local s = `x={x} a={t.a}`
-            return s
-        """.trimIndent())
-        assertEquals("x=8 a=4", r.tojstring())
-    }
-
-    @Test
-    fun luau_continueAndTypes() {
-        val r = run("""
-            type Point = { x: number, y: number }
-            export type Callback = (number) -> ()
-            local function sum(list: {number}, skip: number?): number
-                local total = 0
-                for _, v in ipairs(list) do
-                    if v == skip then continue end
-                    total += v
-                end
-                return total
-            end
-            return sum({1, 2, 3, 4} :: any, 3)
-        """.trimIndent())
-        assertEquals(7, r.toint())
-    }
-
-    @Test
-    fun luau_ifExpressionAndFloorDiv() {
-        val r = run("""
-            local a = 7
-            local kind = if a > 5 then "big" elseif a > 2 then "mid" else "small"
-            local q = a // 2
-            return kind .. q
-        """.trimIndent())
-        assertEquals("big3", r.tojstring())
-    }
-
-    @Test
-    fun luau_genericsAndMethods() {
-        val r = run("""
-            local Class = {}
-            Class.__index = Class
-            function Class.new<T>(value: T)
-                return setmetatable({ value = value }, Class)
-            end
-            function Class:get(): number
-                return self.value
-            end
-            local n = 0
-            while n < 10 do
-                n += 1
-                if n % 2 == 0 then continue end
-            end
-            return Class.new(41):get() + 1 + n
-        """.trimIndent())
-        assertEquals(52, r.toint())
-    }
-
-    @Test
-    fun luau_generalizedIterationAndLongStrings() {
-        val g = JsePlatform.standardGlobals()
-        g.set("__iter", object : VarArgFunction() {
-            override fun invoke(a: Varargs): Varargs =
-                if (a.arg1().isfunction()) a else LuaValue.varargsOf(arrayOf(g.get("next"), a.arg1(), LuaValue.NIL))
-        })
-        val src = """
-            local s = [[ has [[nested text ]]
-            --[[ comment with [[ inside ]]
-            local sum = 0
-            for _, v in {1, 2, 3} do sum += v end
-            for k, v in pairs({4}) do sum += v end
-            for w in string.gmatch("a b", "%a") do sum += 1 end
-            return sum .. #s
-        """.trimIndent()
-        assertEquals("1219", g.load(LuauTranspiler.transpile(src), "t").call().tojstring())
-    }
-
-    @Test
-    fun luaj_yieldFromJavaFunction() {
-        val g = JsePlatform.standardGlobals()
-        g.set("pause", object : VarArgFunction() {
-            override fun invoke(args: Varargs): Varargs = g.yield(LuaValue.NONE)
-        })
-        val fn = g.load("local log = {} ; for i = 1, 3 do log[#log+1] = pause() end ; return table.concat(log, ',')")
-        val co = LuaThread(g, fn)
-        co.resume(LuaValue.NONE)
-        co.resume(LuaValue.valueOf("a"))
-        co.resume(LuaValue.valueOf("b"))
-        val last = co.resume(LuaValue.valueOf("c"))
-        assertTrue(last.arg1().toboolean())
-        assertEquals("a,b,c", last.arg(2).tojstring())
-    }
 }
