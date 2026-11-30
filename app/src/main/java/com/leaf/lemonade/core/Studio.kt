@@ -322,7 +322,7 @@ class Studio(val app: Context) {
             if (camVel.magnitude > 0.001f) cam.pos += camVel * dt else camVel = Vector3.ZERO
             // Studio runs RunService events in edit mode too; plugin UIs (Roact etc.) depend on them.
             editModel.findService("RunService")?.let { rs ->
-                val d = org.luaj.vm2.LuaValue.valueOf(dt.toDouble())
+                val d = com.leaf.lemonade.luau.LuaValue.valueOf(dt.toDouble())
                 editRuntime.fire(rs, "RenderStepped", d)
                 editRuntime.fire(rs, "Heartbeat", d)
             }
@@ -383,9 +383,9 @@ class Studio(val app: Context) {
             val s = PlaySession(this, dm)
             play = s
             val audio = com.leaf.lemonade.audio.AudioEngine
-            audio.onLoaded = { snd -> s.rt.fire(snd, "Loaded", org.luaj.vm2.LuaValue.valueOf(snd["SoundId"]?.toString() ?: "")) }
+            audio.onLoaded = { snd -> s.rt.fire(snd, "Loaded", com.leaf.lemonade.luau.LuaValue.valueOf(snd["SoundId"]?.toString() ?: "")) }
             audio.onEnded = { snd ->
-                s.rt.fire(snd, "Ended", org.luaj.vm2.LuaValue.valueOf(snd["SoundId"]?.toString() ?: ""))
+                s.rt.fire(snd, "Ended", com.leaf.lemonade.luau.LuaValue.valueOf(snd["SoundId"]?.toString() ?: ""))
                 if (snd.attributes["__oneShot"] == true || snd["PlayOnRemove"] == true && snd.parent == null) snd.destroy()
             }
             // Scripts start on the render thread so a slow script can't freeze the UI.
@@ -826,7 +826,7 @@ class Studio(val app: Context) {
     // ------------------------------------------------------------------ plugin activation & mouse
 
     /** Each plugin's PluginMouse (plugin:GetMouse()). */
-    val pluginMice = java.util.IdentityHashMap<Instance, org.luaj.vm2.LuaTable>()
+    val pluginMice = java.util.IdentityHashMap<Instance, com.leaf.lemonade.luau.LuaTable>()
     /** The plugin that called plugin:Activate(); it gets the viewport's mouse input. */
     @Volatile var activePlugin: Instance? = null; private set
     var activePluginExclusive = false; private set
@@ -867,11 +867,11 @@ class Studio(val app: Context) {
         m.set("Target", rt.wrap(hit?.part))
         val u = guiUnit()
         lastEditPointer = Vector2(xPx / u, yPx / u)
-        m.set("X", org.luaj.vm2.LuaValue.valueOf((xPx / u).toDouble())); m.set("Y", org.luaj.vm2.LuaValue.valueOf((yPx / u).toDouble()))
+        m.set("X", com.leaf.lemonade.luau.LuaValue.valueOf((xPx / u).toDouble())); m.set("Y", com.leaf.lemonade.luau.LuaValue.valueOf((yPx / u).toDouble()))
         m.set("UnitRay", lt.wrap(Ray(o, dir)))
         m.set("Origin", lt.wrap(CFrame.lookAt(o, o + dir)))
-        m.set("ViewSizeX", org.luaj.vm2.LuaValue.valueOf((view.width / u).toDouble()))
-        m.set("ViewSizeY", org.luaj.vm2.LuaValue.valueOf((view.height / u).toDouble()))
+        m.set("ViewSizeX", com.leaf.lemonade.luau.LuaValue.valueOf((view.width / u).toDouble()))
+        m.set("ViewSizeY", com.leaf.lemonade.luau.LuaValue.valueOf((view.height / u).toDouble()))
         rt.fire(m, event)
         true
     }

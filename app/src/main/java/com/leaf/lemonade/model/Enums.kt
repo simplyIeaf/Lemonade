@@ -13,6 +13,8 @@ object Enums {
             "ForceField" to 1584, "Air" to 1792, "Water" to 2048, "Cardboard" to 2304, "Carpet" to 2305,
             "CeramicTiles" to 2306, "ClayRoofTiles" to 2307, "RoofShingles" to 2308, "Leather" to 2309, "Plaster" to 2310,
             "Rubber" to 2311)
+        e("HashAlgorithm", "Blake2b" to 0, "Blake3" to 1, "Md5" to 2, "Sha1" to 3, "Sha256" to 4)
+        e("CompressionAlgorithm", "Zstd" to 0)
         e("PartType", "Ball" to 0, "Block" to 1, "Cylinder" to 2, "Wedge" to 3, "CornerWedge" to 4)
         e("MaterialPattern", "Regular" to 0, "Organic" to 1)
         e("SurfaceType", "Smooth" to 0, "Glue" to 1, "Weld" to 2, "Studs" to 3, "Inlet" to 4, "Universal" to 5,

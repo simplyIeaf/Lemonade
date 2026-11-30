@@ -30,7 +30,7 @@ import com.leaf.lemonade.core.Studio
 import com.leaf.lemonade.lua.LuaRuntime
 import com.leaf.lemonade.model.*
 import com.leaf.lemonade.net.ImageLoader
-import org.luaj.vm2.LuaValue
+import com.leaf.lemonade.luau.LuaValue
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.cos
@@ -1228,7 +1228,7 @@ class GuiOverlay(ctx: Context, private val studio: Studio) : View(ctx) {
         synchronized(studio.lock) {
             val lt = com.leaf.lemonade.lua.LuaTypes
             fun wheel(): LuaValue {
-                val t = org.luaj.vm2.LuaTable()
+                val t = com.leaf.lemonade.luau.LuaTable()
                 t.set("UserInputType", lt.wrap(com.leaf.lemonade.lua.EnumItemV("UserInputType", "MouseWheel", 3)))
                 t.set("UserInputState", lt.wrap(com.leaf.lemonade.lua.EnumItemV("UserInputState", "Change", 1)))
                 val p = guiPoint(x, y)
@@ -1313,7 +1313,7 @@ class GuiOverlay(ctx: Context, private val studio: Studio) : View(ctx) {
 
     private fun touchInput(x: Float, y: Float, state: Int, mouse: Boolean = false, movement: Boolean = false): LuaValue {
         val lt = com.leaf.lemonade.lua.LuaTypes
-        val t = org.luaj.vm2.LuaTable()
+        val t = com.leaf.lemonade.luau.LuaTable()
         val type = when { movement -> com.leaf.lemonade.lua.EnumItemV("UserInputType", "MouseMovement", 4)
             mouse -> com.leaf.lemonade.lua.EnumItemV("UserInputType", "MouseButton1", 0)
             else -> com.leaf.lemonade.lua.EnumItemV("UserInputType", "Touch", 7) }

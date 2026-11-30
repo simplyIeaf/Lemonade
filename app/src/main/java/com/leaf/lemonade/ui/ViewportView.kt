@@ -236,7 +236,7 @@ class ViewportView(ctx: Context, private val studio: Studio) : FrameLayout(ctx) 
         private inner class PluginPtr(id: Int, x: Float, y: Float) : Ptr(id, x, y) { var moved = false }
         /** Dragging a script's Handles / ArcHandles adornment (fires MouseDrag on it). */
         private inner class AdornDrag(id: Int, x: Float, y: Float, val adorn: Instance, val tip: AdornHandles.Tip, val axis0: Float?,
-                                      val rt: com.leaf.lemonade.lua.LuaRuntime, val arg: org.luaj.vm2.LuaValue) : Ptr(id, x, y)
+                                      val rt: com.leaf.lemonade.lua.LuaRuntime, val arg: com.leaf.lemonade.luau.LuaValue) : Ptr(id, x, y)
 
         private val ptrs = HashMap<Int, Ptr>()
         /** True while a finger is down or a fly button is held (the controls need live redraws). */
@@ -949,7 +949,7 @@ class ViewportView(ctx: Context, private val studio: Studio) : FrameLayout(ctx) 
                         val sx = c1[0] - c0[0]; val sy = c1[1] - c0[1]; val len = hypot(sx, sy).coerceAtLeast(0.5f)
                         ((p.x - p.x0) * sx + (p.y - p.y0) * sy) / (len * len)
                     }
-                    p.rt.fire(p.adorn, "MouseDrag", p.arg, org.luaj.vm2.LuaValue.valueOf(dist.toDouble()))
+                    p.rt.fire(p.adorn, "MouseDrag", p.arg, com.leaf.lemonade.luau.LuaValue.valueOf(dist.toDouble()))
                 } else {
                     // Rotation: the angle the finger swept around the handle's center on screen.
                     val c = studio.view.project(p.tip.base) ?: return
@@ -958,7 +958,7 @@ class ViewportView(ctx: Context, private val studio: Studio) : FrameLayout(ctx) 
                     while (delta > Math.PI) delta -= (2 * Math.PI).toFloat()
                     while (delta < -Math.PI) delta += (2 * Math.PI).toFloat()
                     val sign = if (p.tip.axis.dot(studio.camera.forward) > 0f) 1f else -1f
-                    p.rt.fire(p.adorn, "MouseDrag", p.arg, org.luaj.vm2.LuaValue.valueOf((delta * sign).toDouble()), org.luaj.vm2.LuaValue.valueOf(0.0))
+                    p.rt.fire(p.adorn, "MouseDrag", p.arg, com.leaf.lemonade.luau.LuaValue.valueOf((delta * sign).toDouble()), com.leaf.lemonade.luau.LuaValue.valueOf(0.0))
                 }
             }
         }

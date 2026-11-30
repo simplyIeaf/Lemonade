@@ -4,11 +4,13 @@ import com.leaf.lemonade.core.OutputLog
 import com.leaf.lemonade.model.*
 import org.json.JSONArray
 import org.json.JSONObject
-import org.luaj.vm2.LuaError
-import org.luaj.vm2.LuaTable
-import org.luaj.vm2.LuaThread
-import org.luaj.vm2.LuaValue
-import org.luaj.vm2.Varargs
+import com.leaf.lemonade.luau.LuaError
+import com.leaf.lemonade.luau.LuaTable
+import com.leaf.lemonade.luau.LuaThread
+import com.leaf.lemonade.luau.LuaValue
+import com.leaf.lemonade.luau.Varargs
+import com.leaf.lemonade.luau.yieldNow
+import com.leaf.lemonade.luau.yieldThen
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
@@ -26,6 +28,7 @@ object RobloxServices {
     fun call(api: InstanceApi, rt: LuaRuntime, inst: Instance, name: String, a: Varargs): Varargs {
         val a2 = a.arg(2)
         val cls = inst.className
+        if (cls in ExtraServices.names) ExtraServices.call(rt, inst, name, a)?.let { return it }
         if (cls == "Terrain" && name in TerrainApi.METHODS) return TerrainApi.call(rt, inst, name, a)
         if ((cls == "PhysicsService" || cls == "Workspace") && name in CollisionGroupApi.METHODS) return CollisionGroupApi.call(cls == "PhysicsService", name, a)
         if (inst.isA("BasePart")) return api.partCall(inst, name, a)
@@ -338,7 +341,7 @@ object RobloxServices {
                 rt.resume(co, if (v != null && v.istable()) v else placeholder())
             }
         }.start()
-        return rt.globals.yield(LuaValue.NONE).arg1()
+        yieldNow()
     }
 
     /**
@@ -434,16 +437,17 @@ object RobloxServices {
                     rt.resume(co, if (seq != null) LuaValue.varargsOf(LuaValue.TRUE, rt.wrap(seq)) else LuaValue.varargsOf(LuaValue.FALSE, LuaValue.valueOf("Failed to load animation $id: $err")))
                 }
             }.start()
-            val r = rt.globals.yield(LuaValue.NONE)
-            if (!r.arg1().toboolean()) throw LuaError(r.arg(2).tojstring())
-            r.arg(2)
+            yieldThen { r ->
+                if (!r.arg1().toboolean()) throw LuaError(r.arg(2).tojstring())
+                r.arg(2)
+            }
         }
         "GetAnimations" -> {
             // The user's animation inventory: an empty, finished page set.
             val pages = LuaTable()
             pages.set("IsFinished", LuaValue.TRUE)
-            pages.set("GetCurrentPage", object : org.luaj.vm2.lib.VarArgFunction() { override fun invoke(args: Varargs): Varargs = LuaTable() })
-            pages.set("AdvanceToNextPageAsync", object : org.luaj.vm2.lib.VarArgFunction() { override fun invoke(args: Varargs): Varargs = LuaValue.NONE })
+            pages.set("GetCurrentPage", object : com.leaf.lemonade.luau.VarArgFunction() { override fun invoke(args: Varargs): Varargs = LuaTable() })
+            pages.set("AdvanceToNextPageAsync", object : com.leaf.lemonade.luau.VarArgFunction() { override fun invoke(args: Varargs): Varargs = LuaValue.NONE })
             pages
         }
         "GetMemStats" -> LuaTable()
@@ -518,9 +522,10 @@ object RobloxServices {
                 rt.resume(co, result)
             }
         }.start()
-        val r = rt.globals.yield(LuaValue.NONE)
-        if (!r.arg1().toboolean()) throw LuaError(r.arg(2).tojstring())
-        return r.arg(2)
+        yieldThen { r ->
+            if (!r.arg1().toboolean()) throw LuaError(r.arg(2).tojstring())
+            r.arg(2)
+        }
     }
 }
 

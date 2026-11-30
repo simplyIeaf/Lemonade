@@ -4,10 +4,10 @@ import com.leaf.lemonade.core.CollisionGroupError
 import com.leaf.lemonade.core.CollisionGroupTable
 import com.leaf.lemonade.core.OutputLog
 import com.leaf.lemonade.model.Instance
-import org.luaj.vm2.LuaError
-import org.luaj.vm2.LuaTable
-import org.luaj.vm2.LuaValue
-import org.luaj.vm2.Varargs
+import com.leaf.lemonade.luau.LuaError
+import com.leaf.lemonade.luau.LuaTable
+import com.leaf.lemonade.luau.LuaValue
+import com.leaf.lemonade.luau.Varargs
 
 object CollisionGroupApi {
     val METHODS = setOf(

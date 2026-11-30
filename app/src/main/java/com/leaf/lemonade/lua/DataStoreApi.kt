@@ -1,10 +1,10 @@
 package com.leaf.lemonade.lua
 
 import com.leaf.lemonade.core.OutputLog
-import org.luaj.vm2.LuaError
-import org.luaj.vm2.LuaTable
-import org.luaj.vm2.LuaValue
-import org.luaj.vm2.Varargs
+import com.leaf.lemonade.luau.LuaError
+import com.leaf.lemonade.luau.LuaTable
+import com.leaf.lemonade.luau.LuaValue
+import com.leaf.lemonade.luau.Varargs
 import java.util.WeakHashMap
 
 object DataStoreApi {

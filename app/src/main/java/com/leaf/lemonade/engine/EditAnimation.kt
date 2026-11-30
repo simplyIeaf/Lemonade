@@ -5,7 +5,7 @@ import com.leaf.lemonade.model.CFrame
 import com.leaf.lemonade.model.Instance
 import com.leaf.lemonade.model.PartData
 import com.leaf.lemonade.net.AssetFetcher
-import org.luaj.vm2.LuaTable
+import com.leaf.lemonade.luau.LuaTable
 import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.concurrent.ConcurrentHashMap

@@ -417,6 +417,12 @@ object ClassDb {
         "RbxAnalyticsService", "AnalyticsService", "ContentProvider", "LogService", "ScriptEditorService", "Stats", "DraggerService",
         "PluginGuiService", "StudioAssetService", "AvatarEditorService", "VoiceChatService", "ExperienceNotificationService",
         "LocalizationService", "NotificationService", "GamepadService", "KeyboardService", "MouseService", "AssetImportService",
+        "JointsService", "UserService", "MemStorageService", "PointsService", "PlayerViewService", "ThirdPartyUserService",
+        "AdService", "SessionService", "StudioPublishService", "TelemetryService", "EventIngestService", "AchievementService",
+        "LocalStorageService", "MessageBusService", "CaptureService", "GenerationService", "PlayerDataService", "SafetyService",
+        "ModerationService", "ConfigService", "IXPService", "OpenCloudService", "HttpRbxApiService", "RemoteCommandService",
+        "MicroProfilerService", "StudioTestService", "TestCoordinatorService", "UniqueIdLookupService", "LiveSyncService",
+        "AvatarChatService", "AudioFocusService", "ExperienceService", "MatchmakingService", "QueueService", "EncodingService", "ReflectionService",
     )
 
     fun isServiceName(n: String) = n in serviceNames || n in otherServices

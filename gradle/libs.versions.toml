@@ -9,7 +9,6 @@ material = "1.14.0"
 activityKtx = "1.13.0"
 constraintlayout = "2.2.2"
 recyclerview = "1.4.0"
-luaj = "3.0.1"
 zstd = "1.5.6-3"
 
 [libraries]
@@ -22,7 +21,6 @@ material = { group = "com.google.android.material", name = "material", version.r
 androidx-activity-ktx = { group = "androidx.activity", name = "activity-ktx", version.ref = "activityKtx" }
 androidx-constraintlayout = { group = "androidx.constraintlayout", name = "constraintlayout", version.ref = "constraintlayout" }
 androidx-recyclerview = { group = "androidx.recyclerview", name = "recyclerview", version.ref = "recyclerview" }
-luaj-jse = { group = "org.luaj", name = "luaj-jse", version.ref = "luaj" }
 zstd-jni = { group = "com.github.luben", name = "zstd-jni", version.ref = "zstd" }
 
 [plugins]

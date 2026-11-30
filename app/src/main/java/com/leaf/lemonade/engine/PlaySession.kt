@@ -10,8 +10,8 @@ import com.leaf.lemonade.lua.LuaTypes
 import com.leaf.lemonade.lua.fn2
 import com.leaf.lemonade.lua.fnv
 import com.leaf.lemonade.model.*
-import org.luaj.vm2.LuaTable
-import org.luaj.vm2.LuaValue
+import com.leaf.lemonade.luau.LuaTable
+import com.leaf.lemonade.luau.LuaValue
 import java.util.Collections
 import java.util.IdentityHashMap
 import kotlin.math.abs

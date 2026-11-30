@@ -1,14 +1,14 @@
 package com.leaf.lemonade.lua
 
 import com.leaf.lemonade.model.*
-import org.luaj.vm2.LuaError
-import org.luaj.vm2.LuaTable
-import org.luaj.vm2.LuaUserdata
-import org.luaj.vm2.LuaValue
-import org.luaj.vm2.Varargs
-import org.luaj.vm2.lib.OneArgFunction
-import org.luaj.vm2.lib.TwoArgFunction
-import org.luaj.vm2.lib.VarArgFunction
+import com.leaf.lemonade.luau.LuaError
+import com.leaf.lemonade.luau.LuaTable
+import com.leaf.lemonade.luau.LuaUserdata
+import com.leaf.lemonade.luau.LuaValue
+import com.leaf.lemonade.luau.Varargs
+import com.leaf.lemonade.luau.OneArgFunction
+import com.leaf.lemonade.luau.TwoArgFunction
+import com.leaf.lemonade.luau.VarArgFunction
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -453,6 +453,7 @@ object LuaTypes {
     // ---------------------------------------------------------------- constructors
 
     fun install(g: LuaTable) {
+        SharedTableApi.install(g)
         fun lib(name: String, build: LuaTable.() -> Unit) { g.set(name, LuaTable().apply(build)) }
 
         lib("Vector3") {

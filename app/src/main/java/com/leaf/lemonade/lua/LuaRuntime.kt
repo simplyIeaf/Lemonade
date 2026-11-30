@@ -4,15 +4,16 @@ import com.leaf.lemonade.core.OutputLog
 import com.leaf.lemonade.core.Studio
 import com.leaf.lemonade.engine.PlaySession
 import com.leaf.lemonade.model.*
-import org.luaj.vm2.Globals
-import org.luaj.vm2.LuaError
-import org.luaj.vm2.LuaTable
-import org.luaj.vm2.LuaThread
-import org.luaj.vm2.LuaUserdata
-import org.luaj.vm2.LuaValue
-import org.luaj.vm2.Varargs
-import org.luaj.vm2.lib.DebugLib
-import org.luaj.vm2.lib.jse.JsePlatform
+import com.leaf.lemonade.luau.Globals
+import com.leaf.lemonade.luau.LuauVm
+import com.leaf.lemonade.luau.callThen
+import com.leaf.lemonade.luau.yieldNow
+import com.leaf.lemonade.luau.LuaError
+import com.leaf.lemonade.luau.LuaTable
+import com.leaf.lemonade.luau.LuaThread
+import com.leaf.lemonade.luau.LuaUserdata
+import com.leaf.lemonade.luau.LuaValue
+import com.leaf.lemonade.luau.Varargs
 import java.util.IdentityHashMap
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -35,7 +36,8 @@ class Tween(val inst: Instance, val info: TweenInfoV, goals0: Map<String, Any?>)
  * (command bar and plugins). All calls happen on the render thread while holding Studio.lock.
  */
 class LuaRuntime(val studio: Studio, val dm: DataModel, val isPlay: Boolean) {
-    val globals: Globals = JsePlatform.standardGlobals()
+    val vm = LuauVm()
+    val globals: Globals = vm.globals
     val instanceMeta = LuaTable()
     val api = InstanceApi(this)
     var play: PlaySession? = null
@@ -59,10 +61,6 @@ class LuaRuntime(val studio: Studio, val dm: DataModel, val isPlay: Boolean) {
     val mainQueue = ConcurrentLinkedQueue<() -> Unit>()
     val sharedTable = LuaTable()
     private var resumeStart = 0L
-    private val sethook: LuaValue
-    private val hookFn: LuaValue
-    /** debug.getinfo from the real debug library (scripts only see a reduced debug table). */
-    val debugGetinfo: LuaValue
 
     private val directEvents = setOf("Heartbeat", "RenderStepped", "Stepped", "PreSimulation", "PostSimulation", "PreRender", "Changed", "AttributeChanged")
 
@@ -119,41 +117,27 @@ class LuaRuntime(val studio: Studio, val dm: DataModel, val isPlay: Boolean) {
     }
 
     init {
-        globals.load(DebugLib())
-        sethook = globals.get("debug").get("sethook")
-        debugGetinfo = globals.get("debug").get("getinfo")
-        hookFn = fnv { _ ->
-            if (stopped) throw LuaError("Script stopped")
-            // Roblox Studio allows 10 seconds before it stops a script that never yields.
-            if (resumeStart != 0L && System.currentTimeMillis() - resumeStart > 10_000) throw LuaError("Script timeout: exhausted allowed execution time")
-            LuaValue.NONE
-        }
         val dbg = LuaTable()
         val realDebug = globals.get("debug")
         dbg.set("traceback", realDebug.get("traceback"))
         dbg.set("profilebegin", fnv { LuaValue.NONE }); dbg.set("profileend", fnv { LuaValue.NONE })
-        dbg.set("info", fnv { a -> LuaValue.valueOf(a.arg(1).tojstring()) })
+        dbg.set("info", realDebug.get("info"))
         for (n in listOf("dumpcodesize", "dumpheap", "dumprefs", "loadmodule", "tracerefs")) dbg.set(n, fnv { LuaValue.NONE })
         var memoryCategory = ""
         dbg.set("setmemorycategory", fnv { a -> val old = memoryCategory; memoryCategory = a.arg(1).checkjstring(); LuaValue.valueOf(old) })
         dbg.set("resetmemorycategory", fnv { memoryCategory = ""; LuaValue.NONE })
         dbg.set("getmemorycategory", fnv { LuaValue.valueOf(memoryCategory) })
         globals.set("debug", dbg)
-        // No way back to Java, files or bytecode (see LuaSandbox): scripts and plugins are
-        // other people's code and must never get at the saved Roblox sign-in.
-        LuaSandbox.lockDown(globals)
-        setHook(globals.running)
+        for (name in listOf("loadstring", "dofile", "loadfile", "require")) globals.set(name, LuaValue.NIL)
         LuaTypes.install(globals)
         RobloxGlobals.install(this)
         dm.listeners.add(treeListener)
     }
 
-    fun setHook(co: LuaThread) {
-        try { sethook.invoke(LuaValue.varargsOf(arrayOf(co, hookFn, LuaValue.valueOf(""), LuaValue.valueOf(5000)))) } catch (_: Exception) {}
-    }
-
     fun shutdown() {
         stopped = true
+        vm.stop()
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ synchronized(studio.lock) { vm.destroy() } }, 3000)
         dm.listeners.remove(treeListener)
         waiting.clear(); deferred.clear(); childWaits.clear(); conns.clear(); signalWaiters.clear(); tweens.clear(); tweensToAdd.clear()
     }
@@ -259,7 +243,7 @@ class LuaRuntime(val studio: Studio, val dm: DataModel, val isPlay: Boolean) {
     fun waitSignal(owner: Any, name: String): Varargs {
         val co = currentCoroutine() ?: throw LuaError("Wait can only be called from a yieldable thread")
         signalWaiters.getOrPut(owner) { HashMap() }.getOrPut(name) { ArrayList() }.add(co)
-        return globals.yield(LuaValue.NONE)
+        yieldNow()
     }
 
     fun fire(owner: Any, name: String, vararg args: LuaValue) = fireArgs(owner, name, LuaValue.varargsOf(args))
@@ -281,14 +265,11 @@ class LuaRuntime(val studio: Studio, val dm: DataModel, val isPlay: Boolean) {
 
     // ------------------------------------------------------------ threads
 
-    fun currentCoroutine(): LuaThread? {
-        val r = globals.running
-        return if (r == null || r.isMainThread) null else r
-    }
+    fun currentCoroutine(): LuaThread? = vm.running()
 
     fun callDirect(fn: LuaValue, args: Varargs): Varargs? {
         val nested = resumeStart != 0L && System.currentTimeMillis() - resumeStart < 10_000
-        if (!nested) resumeStart = System.currentTimeMillis()
+        if (!nested) { resumeStart = System.currentTimeMillis(); vm.setDeadline(resumeStart + 10_000) }
         return try {
             fn.invoke(args)
         } catch (e: LuaError) {
@@ -298,15 +279,11 @@ class LuaRuntime(val studio: Studio, val dm: DataModel, val isPlay: Boolean) {
         } catch (e: RuntimeException) {
             reportError(e.toString()); null
         } finally {
-            if (!nested) resumeStart = 0L
+            if (!nested) { resumeStart = 0L; vm.setDeadline(0L) }
         }
     }
 
-    fun newThread(fn: LuaValue): LuaThread {
-        val co = LuaThread(globals, fn)
-        setHook(co)
-        return co
-    }
+    fun newThread(fn: LuaValue): LuaThread = vm.newThread(fn)
 
     fun spawn(fn: LuaValue, args: Varargs): LuaThread {
         val co = newThread(fn)
@@ -318,6 +295,7 @@ class LuaRuntime(val studio: Studio, val dm: DataModel, val isPlay: Boolean) {
         if (stopped || co.status != "suspended" || cancelled.contains(co)) return
         val outer = resumeStart
         resumeStart = System.currentTimeMillis()
+        if (outer == 0L) vm.setDeadline(resumeStart + 10_000)
         try {
             val r = co.resume(args)
             if (!r.arg1().toboolean()) {
@@ -328,6 +306,7 @@ class LuaRuntime(val studio: Studio, val dm: DataModel, val isPlay: Boolean) {
             reportError(e.toString())
         } finally {
             resumeStart = outer
+            if (outer == 0L) vm.setDeadline(0L)
         }
     }
 
@@ -339,11 +318,25 @@ class LuaRuntime(val studio: Studio, val dm: DataModel, val isPlay: Boolean) {
     /** LuaJ keeps the "=" chunk-name prefix in messages; strip it so errors read "Workspace.Script:3: ...". */
     fun cleanError(m: String) = m.replace(Regex("(^|\\s)=(?=[^=:\\n]+:\\d+)"), "$1")
 
+    var replay = false
+
+    fun yieldFrame() {
+        if (replay) { replay = false; return }
+        val co = currentCoroutine() ?: return
+        val f = vm.currentFn ?: return
+        val a = vm.currentArgs ?: return
+        mainQueue.add { resume(co, LuaValue.NONE) }
+        com.leaf.lemonade.luau.yieldThen { _ ->
+            replay = true
+            try { f.invoke(a) } finally { replay = false }
+        }
+    }
+
     fun yieldFor(seconds: Double): Varargs {
         val co = currentCoroutine() ?: throw LuaError("attempt to yield across a non-yieldable boundary (use task.spawn)")
         val start = time
         waiting.add(Waiting(co, time + seconds.coerceAtLeast(0.0), start))
-        return globals.yield(LuaValue.NONE)
+        yieldNow()
     }
 
     fun delay(seconds: Double, co: LuaThread) {
@@ -355,19 +348,20 @@ class LuaRuntime(val studio: Studio, val dm: DataModel, val isPlay: Boolean) {
     private val timers = ArrayList<Pair<Double, () -> Unit>>()
     fun after(seconds: Double, fn: () -> Unit) { timers.add((time + seconds.coerceAtLeast(0.0)) to fn) }
 
-    private val cancelled: MutableSet<LuaThread> = java.util.Collections.newSetFromMap(java.util.WeakHashMap<LuaThread, Boolean>())
+    private val cancelled = HashSet<LuaThread>()
 
     fun cancel(co: LuaThread) {
         cancelled.add(co)
-        waiting.removeAll { it.co === co }
-        deferred.removeAll { it.first === co }
+        waiting.removeAll { it.co == co }
+        deferred.removeAll { it.first == co }
+        try { co.close() } catch (_: Exception) {}
     }
 
     fun waitForChild(parent: Instance, name: String, timeout: Double?): Varargs {
         parent.findFirstChild(name)?.let { return wrap(it) }
         val co = currentCoroutine() ?: throw LuaError("WaitForChild must be called from a yieldable thread")
         childWaits.add(ChildWait(parent, name, co, if (timeout == null) Double.MAX_VALUE else time + timeout, time))
-        return globals.yield(LuaValue.NONE)
+        yieldNow()
     }
 
     private fun checkChildWaits() {
@@ -382,6 +376,7 @@ class LuaRuntime(val studio: Studio, val dm: DataModel, val isPlay: Boolean) {
     fun step(dt: Double) {
         if (stopped) return
         time += dt
+        vm.maintenance()
         while (true) { val job = mainQueue.poll() ?: break; job() }
 
         if (waiting.isNotEmpty()) {
@@ -527,83 +522,14 @@ class LuaRuntime(val studio: Studio, val dm: DataModel, val isPlay: Boolean) {
 
     // ------------------------------------------------------------ scripts
 
-    fun compile(source: String, chunkName: String, env: LuaTable): LuaValue {
-        // Compiled code is shared between runtimes: plugins are reloaded every time a place
-        // opens, and big ones (F3X, Archimedes: 100+ modules) took seconds to transpile and
-        // compile again each time. A Prototype is immutable bytecode, safe to reuse.
-        val key = "$chunkName\u0000${source.length}:${source.hashCode()}"
-        val cached = synchronized(protoCache) { protoCache[key] }?.takeIf { it.first == source }?.second
-        val proto = cached ?: (fromDisk(chunkName, source) ?: compileLuau(source, chunkName)
-            .also { toDisk(chunkName, source, it) })
-            .also { p -> synchronized(protoCache) { protoCache[key] = source to p } }
-        return globals.loader.load(proto, "=$chunkName", env)
-    }
-
-    /**
-     * Luau source -> bytecode. LuaJ allows only 60 upvalues per function (Luau: 200) and crashes
-     * while reporting it; such modules (React-Lua's reconciler) are compiled again with their
-     * top-level locals kept in the module's environment instead.
-     */
-    private fun compileLuau(source: String, chunkName: String): org.luaj.vm2.Prototype = try {
-        globals.compilePrototype(LuauTranspiler.transpile(source).byteInputStream(Charsets.UTF_8), "=$chunkName")
-    } catch (e: Exception) {
-        val limit = e is NullPointerException || (e is LuaError && (e.message?.contains("upvalue") == true || e.message?.contains("local variables") == true))
-        if (!limit) throw e
-        globals.compilePrototype(LuauTranspiler.transpile(source, hoistTopLocals = true).byteInputStream(Charsets.UTF_8), "=$chunkName")
-    }
-
-    /** Bytecode cache on disk, so the first plugin load after the app starts is quick too. */
-    private fun diskFile(chunkName: String, source: String): java.io.File? = try {
-        val dir = luacDir ?: synchronized(protoCache) {
-            // One folder per install; folders from older installs are removed.
-            val base = studio.app.cacheDir
-            val name = "luac-" + buildStamp(studio.app)
-            base.listFiles()?.filter { it.isDirectory && it.name.startsWith("luac") && it.name != name }?.forEach { it.deleteRecursively() }
-            java.io.File(base, name).also { it.mkdirs(); luacDir = it }
-        }
-        val md = java.security.MessageDigest.getInstance("SHA-1")
-        md.update(chunkName.toByteArray()); md.update(0); md.update(source.toByteArray())
-        java.io.File(dir, md.digest().joinToString("") { "%02x".format(it) } + ".luac")
-    } catch (_: Exception) { null }
-
-    private fun fromDisk(chunkName: String, source: String): org.luaj.vm2.Prototype? {
-        if (source.length < 2000) return null // small scripts compile faster than a file read
-        val f = diskFile(chunkName, source)?.takeIf { it.isFile } ?: return null
-        return try { f.inputStream().buffered().use { org.luaj.vm2.LoadState.undump(it, "=$chunkName") } } catch (_: Exception) { f.delete(); null }
-    }
-
-    private fun toDisk(chunkName: String, source: String, p: org.luaj.vm2.Prototype) {
-        if (source.length < 2000) return
-        val f = diskFile(chunkName, source) ?: return
-        try {
-            val tmp = java.io.File(f.path + ".tmp")
-            tmp.outputStream().buffered().use { org.luaj.vm2.compiler.DumpState.dump(p, it, false) }
-            tmp.renameTo(f)
-        } catch (_: Exception) {}
-    }
+    fun compile(source: String, chunkName: String, env: LuaTable): LuaValue = vm.load(source, chunkName, env)
 
     companion object {
-        /** Script time per frame for resuming wait()ing threads before the rest wait a frame. */
         private const val WAIT_BUDGET_NS = 12_000_000L
-
-        /** Compiled scripts by name + source (least recently used dropped past the limit). */
-        private val protoCache = object : LinkedHashMap<String, Pair<String, org.luaj.vm2.Prototype>>(256, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<String, org.luaj.vm2.Prototype>>?) = size > 3000
-        }
-
-        @Volatile private var stamp: String? = null
-        @Volatile private var luacDir: java.io.File? = null
-        /** Changes with every install of the app, so bytecode from an older transpiler is never reused. */
-        private fun buildStamp(ctx: android.content.Context): String = stamp ?: try {
-            ctx.packageManager.getPackageInfo(ctx.packageName, 0).lastUpdateTime.toString()
-        } catch (_: Exception) { "0" }.also { stamp = it }
     }
 
     fun envFor(script: Instance?, extra: Map<String, LuaValue> = emptyMap()): LuaTable {
-        // A Globals (not a plain table) so LuaJ keeps call-stack info for the script's code:
-        // getfenv(2), setfenv and loadstring need it, and so does the script timeout hook.
-        val env = Globals()
-        env.debuglib = globals.debuglib
+        val env = LuaTable()
         val mt = LuaTable()
         mt.set(LuaValue.INDEX, globals)
         env.setmetatable(mt)
@@ -645,25 +571,15 @@ class LuaRuntime(val studio: Studio, val dm: DataModel, val isPlay: Boolean) {
         val extra = if (top?.className == "Plugin") extraEnvForModules + ("plugin" to wrap(top)) else extraEnvForModules
         val env = envFor(module, extra)
         val fn = compile(module["Source"] as? String ?: "", module.fullName(), env)
-        // Roblox runs a module on its own thread, so getfenv(0) inside it (even in a tail call such
-        // as F3X's `return getfenv(0)`) is the module's environment. Remember it per coroutine.
-        val co = globals.running
-        val stack = moduleEnvs.getOrPut(co) { ArrayList() }
-        stack.add(env)
-        val r = try { fn.call() } finally {
-            stack.removeAt(stack.size - 1)
-            if (stack.isEmpty()) moduleEnvs.remove(co)
+        callThen(fn, LuaValue.NONE) { rr ->
+            val r = rr.arg1()
+            if (r.isnil()) throw LuaError("Module code did not return exactly one value")
+            moduleCache[module] = r
+            r
         }
-        if (r.isnil()) throw LuaError("Module code did not return exactly one value")
-        moduleCache[module] = r
-        return r
     }
 
     var extraEnvForModules: Map<String, LuaValue> = emptyMap()
-
-    /** Environments of the modules each coroutine is currently loading (innermost last). */
-    private val moduleEnvs = IdentityHashMap<LuaThread, ArrayList<LuaTable>>()
-    fun loadingModuleEnv(): LuaTable? = moduleEnvs[globals.running]?.lastOrNull()
 
     fun onAncestryChanged(i: Instance) {
         if (hasConn(i, "AncestryChanged")) fire(i, "AncestryChanged", wrap(i), wrap(i.parent))

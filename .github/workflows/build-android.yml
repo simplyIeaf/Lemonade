@@ -39,7 +39,8 @@ jobs:
             ~/.cargo/bin/cargo-ndk
             rbxdom/target
             wgpu/target
-          key: ${{ runner.os }}-cargo-native-${{ hashFiles('rbxdom/Cargo.toml', 'wgpu/Cargo.toml') }}
+            luau/target
+          key: ${{ runner.os }}-cargo-native-${{ hashFiles('rbxdom/Cargo.toml', 'wgpu/Cargo.toml', 'luau/Cargo.toml') }}
           restore-keys: |
             ${{ runner.os }}-cargo-native-
 
@@ -66,17 +67,29 @@ jobs:
           done
           ls -l ../app/src/main/jniLibs/*/
 
+      - name: Build luau-rs native libraries
+        working-directory: luau
+        env:
+          CXXSTDLIB: c++_static
+        run: |
+          export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_ROOT}"
+          cargo ndk --platform 24 -t arm64-v8a -t armeabi-v7a -t x86 -t x86_64 -o ../app/src/main/jniLibs build --release
+          for abi in arm64-v8a armeabi-v7a x86 x86_64; do
+            test -s ../app/src/main/jniLibs/$abi/libluau.so
+          done
+
       - name: Commit updated native libraries
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           git rm -r -q --cached --ignore-unmatch app/src/main/jniLibs
-          rm -f app/src/main/jniLibs/*/liblemonade_rbxdom.so app/src/main/jniLibs/*/liblemonade_wgpu.so
+          rm -f app/src/main/jniLibs/*/liblemonade_rbxdom.so app/src/main/jniLibs/*/liblemonade_wgpu.so app/src/main/jniLibs/*/liblemonade_luau.so
           git add -f app/src/main/jniLibs
 
           RBXDOM_CHANGED=false
           WGPU_CHANGED=false
+          LUAU_CHANGED=false
 
           for abi in arm64-v8a armeabi-v7a x86 x86_64; do
             if ! git diff --cached --quiet -- "app/src/main/jniLibs/$abi/librbxdom.so"; then
@@ -86,17 +99,35 @@ jobs:
             if ! git diff --cached --quiet -- "app/src/main/jniLibs/$abi/libwgpu.so"; then
               WGPU_CHANGED=true
             fi
+
+            if ! git diff --cached --quiet -- "app/src/main/jniLibs/$abi/libluau.so"; then
+              LUAU_CHANGED=true
+            fi
           done
+
+          CHANGED=()
+
+          if [ "$RBXDOM_CHANGED" = true ]; then
+            CHANGED+=("rbx-dom")
+          fi
+
+          if [ "$WGPU_CHANGED" = true ]; then
+            CHANGED+=("wgpu")
+          fi
+
+          if [ "$LUAU_CHANGED" = true ]; then
+            CHANGED+=("luau-rs")
+          fi
 
           if [ "$RBXDOM_CHANGED" = true ] && [ "$WGPU_CHANGED" = true ]; then
             COMMIT_MSG="updated libraries"
-          elif [ "$RBXDOM_CHANGED" = true ]; then
-            COMMIT_MSG="updated rbx-dom"
-          elif [ "$WGPU_CHANGED" = true ]; then
-            COMMIT_MSG="updated wgpu"
-          else
+          elif [ "${#CHANGED[@]}" -eq 0 ]; then
             echo "Native libraries are already up to date"
             exit 0
+          elif [ "${#CHANGED[@]}" -eq 1 ]; then
+            COMMIT_MSG="updated ${CHANGED[0]}"
+          else
+            COMMIT_MSG="updated $(IFS=,; echo "${CHANGED[*]}" | sed 's/,/ and /g')"
           fi
 
           echo "Changes detected: $COMMIT_MSG"

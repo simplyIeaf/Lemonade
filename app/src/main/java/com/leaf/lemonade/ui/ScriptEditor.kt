@@ -24,11 +24,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 import com.leaf.lemonade.core.Settings
 import com.leaf.lemonade.core.Studio
-import com.leaf.lemonade.lua.LuauTranspiler
+import com.leaf.lemonade.luau.LuauSyntax
 import com.leaf.lemonade.model.Instance
-import org.luaj.vm2.Globals
-import org.luaj.vm2.LuaError
-import org.luaj.vm2.lib.jse.JsePlatform
 
 @SuppressLint("ViewConstructor")
 class ScriptEditor(ctx: Context, private val studio: Studio, val script: Instance) : LinearLayout(ctx) {
@@ -61,7 +58,6 @@ class ScriptEditor(ctx: Context, private val studio: Studio, val script: Instanc
             "require", "typeof", "type", "tostring", "tonumber", "pcall", "xpcall", "spawn", "delay", "tick", "time", "os", "coroutine",
             "setmetatable", "getmetatable", "rawget", "rawset", "select", "next", "unpack", "assert", "shared", "_G", "NumberRange",
             "NumberSequence", "ColorSequence", "Random", "RaycastParams", "OverlapParams", "utf8", "bit32", "debug", "buffer", "DateTime")
-        private val syntaxCheck: Globals by lazy { JsePlatform.standardGlobals() }
         private val pairs = mapOf('(' to ')', '[' to ']', '{' to '}', '"' to '"', '\'' to '\'')
     }
 
@@ -394,14 +390,14 @@ class ScriptEditor(ctx: Context, private val studio: Studio, val script: Instanc
 
     private fun checkSyntax() {
         commit()
-        try {
-            syntaxCheck.load(LuauTranspiler.transpile(editor.text.toString()), "=" + script.name)
+        val err = LuauSyntax.check(editor.text.toString(), script.name)
+        if (err == null) {
             status.text = "No syntax errors"
             status.setTextColor(Ui.PLAY)
-        } catch (e: LuaError) {
-            status.text = e.message ?: "Syntax error"
+        } else {
+            status.text = err
             status.setTextColor(Ui.ERROR)
-            Regex(":(\\d+):").find(e.message ?: "")?.groupValues?.get(1)?.toIntOrNull()?.let { goToLine(it) }
+            Regex(":(\\d+):").find(err)?.groupValues?.get(1)?.toIntOrNull()?.let { goToLine(it) }
         }
     }
 

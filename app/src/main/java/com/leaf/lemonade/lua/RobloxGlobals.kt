@@ -2,11 +2,13 @@ package com.leaf.lemonade.lua
 
 import com.leaf.lemonade.core.OutputLog
 import com.leaf.lemonade.model.*
-import org.luaj.vm2.LuaError
-import org.luaj.vm2.LuaTable
-import org.luaj.vm2.LuaThread
-import org.luaj.vm2.LuaValue
-import org.luaj.vm2.Varargs
+import com.leaf.lemonade.luau.LuaError
+import com.leaf.lemonade.luau.LuaTable
+import com.leaf.lemonade.luau.LuaThread
+import com.leaf.lemonade.luau.LuaValue
+import com.leaf.lemonade.luau.Varargs
+import com.leaf.lemonade.luau.yieldNow
+import com.leaf.lemonade.luau.yieldThen
 import kotlin.math.floor
 
 object RobloxGlobals {
@@ -48,13 +50,6 @@ object RobloxGlobals {
             return sb.toString()
         }
 
-        // Luau's bit32 extras (React/jsdotlua packages need countlz for Math.clz32).
-        g.get("bit32").takeIf { it.istable() }?.let { b ->
-            b.set("countlz", fnv { a -> LuaValue.valueOf(Integer.numberOfLeadingZeros(a.arg(1).checklong().toInt())) })
-            b.set("countrz", fnv { a -> LuaValue.valueOf(Integer.numberOfTrailingZeros(a.arg(1).checklong().toInt())) })
-            b.set("byteswap", fnv { a -> LuaValue.valueOf((Integer.reverseBytes(a.arg(1).checklong().toInt()).toLong() and 0xFFFFFFFFL).toDouble()) })
-        }
-
         g.set("print", fnv { a -> OutputLog.print(joinArgs(a)); LuaValue.NONE })
         g.set("warn", fnv { a -> OutputLog.warn(joinArgs(a)); LuaValue.NONE })
         // Legacy wait() never waits less than ~1/30 s in Roblox (wait(0) included).
@@ -78,69 +73,24 @@ object RobloxGlobals {
         g.set("workspace", rt.wrap(rt.dm.workspace))
         g.set("Workspace", rt.wrap(rt.dm.workspace))
         g.set("shared", rt.sharedTable)
-        // Helper for Luau generalized iteration (see LuauTranspiler).
-        g.set("__iter", fnv { a ->
-            val x = a.arg1()
-            when {
-                x.isfunction() -> a
-                x.istable() -> {
-                    val mt = x.getmetatable()
-                    val it = mt?.get("__iter")
-                    if (it != null && it.isfunction()) it.invoke(x)
-                    else LuaValue.varargsOf(arrayOf(g.get("next"), x, LuaValue.NIL))
-                }
-                x.isuserdata() && x.getmetatable()?.get(LuaValue.CALL)?.isfunction() == true -> a
-                else -> throw LuaError("attempt to iterate over a ${LuaTypes.typeOf(x)} value")
-            }
-        })
         g.set("unpack", g.get("table").get("unpack"))
         g.set("ypcall", g.get("pcall"))
 
-        // Lua 5.1 functions Roblox still has (LuaJ implements Lua 5.2, which dropped them).
-        fun envSlot(f: LuaValue): org.luaj.vm2.UpValue? {
-            val c = f as? org.luaj.vm2.LuaClosure ?: return null
-            val ups = c.p.upvalues ?: return null
-            for (i in ups.indices) if (ups[i].name?.tojstring() == "_ENV") return c.upValues.getOrNull(i)
-            return null
-        }
-        fun funcAt(level: Int): LuaValue = try { rt.debugGetinfo.call(LuaValue.valueOf(level), LuaValue.valueOf("f")).get("func") } catch (_: Exception) { LuaValue.NIL }
-        g.set("require", fn1 { m ->
-            val inst = m.udOrNull<Instance>() ?: when {
-                m.isnumber() -> throw LuaError("require(assetId) is not supported offline")
-                // Luau require-by-string: "./Sibling", "../Up/Module", "@self/Child".
-                m.isstring() -> {
-                    val caller = ((envSlot(funcAt(1))?.value as? LuaTable)?.get("script"))?.udOrNull<Instance>()
-                        ?: throw LuaError("require(\"${m.tojstring()}\") needs to be called from a script")
-                    resolveRequirePath(caller, m.tojstring())
+        val callerEnv = rt.vm.load("local f = ...\nreturn function(...)\n\tlocal ok, env = pcall(getfenv, 2)\n\treturn f(ok and env or nil, ...)\nend", "require", null).call(
+            fnv { a ->
+                val env = a.arg(1)
+                val m = a.arg(2)
+                val inst = m.udOrNull<Instance>() ?: when {
+                    m.isnumber() -> throw LuaError("require(assetId) is not supported offline")
+                    m.isstring() -> {
+                        val caller = if (env.istable()) env.get("script").udOrNull<Instance>() else null
+                        resolveRequirePath(caller ?: throw LuaError("require(\"${m.tojstring()}\") needs to be called from a script"), m.tojstring())
+                    }
+                    else -> throw LuaError("Attempted to call require with invalid argument(s).")
                 }
-                else -> throw LuaError("Attempted to call require with invalid argument(s).")
-            }
-            rt.require(inst)
-        })
-        g.set("getfenv", fnv { a ->
-            val x = a.arg1()
-            val f = when {
-                x.isfunction() -> x
-                x.isnil() -> funcAt(1)
-                // Level 0 is the thread's global environment: in Roblox that's the environment of
-                // the module being loaded, or of the script (or callback) the thread started from.
-                // Building Tools by F3X builds its Core table from getfenv(0).
-                x.isnumber() -> if (x.toint() == 0) {
-                    rt.loadingModuleEnv()?.let { return@fnv it }
-                    var bottom: LuaValue? = null
-                    for (lvl in 1..250) { val f = funcAt(lvl); if (f.isnil()) break; envSlot(f)?.value?.let { bottom = it } }
-                    return@fnv bottom ?: g
-                } else funcAt(x.toint())
-                else -> throw LuaError("bad argument #1 to 'getfenv' (number expected)")
-            }
-            envSlot(f)?.value ?: g
-        })
-        g.set("setfenv", fnv { a ->
-            val x = a.arg1(); val t = a.arg(2).checktable()
-            val f = if (x.isfunction()) x else funcAt(if (x.isnil()) 1 else x.checkint())
-            envSlot(f)?.setValue(t) ?: throw LuaError("'setfenv' cannot change environment of given object")
-            f
-        })
+                rt.require(inst)
+            })
+        g.set("require", callerEnv)
         g.set("newproxy", fnv { a ->
             val x = a.arg1()
             val mt: LuaValue? = when {
@@ -148,20 +98,19 @@ object RobloxGlobals {
                 x.toboolean() -> LuaTable()
                 else -> null
             }
-            org.luaj.vm2.LuaUserdata(Any(), mt)
+            com.leaf.lemonade.luau.LuaUserdata(Any(), mt)
         })
-        g.set("loadstring", fnv { a ->
-            // Source code only, like Roblox (precompiled bytecode is refused; see LuaSandbox).
-            if (LuaSandbox.isBytecode(a.arg1())) return@fnv LuaValue.varargsOf(LuaValue.NIL, LuaValue.valueOf("bytecode is not allowed"))
-            val src = a.arg1().checkjstring()
-            val name = a.arg(2).optjstring("loadstring")
-            try {
-                val env = (envSlot(funcAt(1))?.value as? LuaTable) ?: g
-                rt.globals.load(LuauTranspiler.transpile(src), "=$name", env)
-            } catch (e: LuaError) {
-                LuaValue.varargsOf(LuaValue.NIL, LuaValue.valueOf(rt.cleanError(e.message ?: "syntax error")))
-            }
-        })
+        g.set("loadstring", rt.vm.load("local f = ...\nreturn function(src, name)\n\tlocal ok, env = pcall(getfenv, 2)\n\treturn f(ok and env or nil, src, name)\nend", "loadstring", null).call(
+            fnv { a ->
+                val src = a.arg(2).checkjstring()
+                val name = a.arg(3).optjstring("loadstring")
+                try {
+                    val env = if (a.arg(1).istable()) a.arg(1).checktable() else null
+                    rt.vm.load(src, name, env)
+                } catch (e: LuaError) {
+                    LuaValue.varargsOf(LuaValue.NIL, LuaValue.valueOf(e.message ?: "syntax error"))
+                }
+            }))
         val settingsRoot = StudioSettings.create(rt)
         g.set("settings", fnv { settingsRoot })
         val userSettings = InstanceFactory.create("UserSettings").also { us ->
@@ -183,10 +132,10 @@ object RobloxGlobals {
         g.set("collectgarbage", fnv { a ->
             if (a.arg(1).type() != LuaValue.TSTRING) throw LuaError("bad argument #1 to 'collectgarbage' (string expected, got ${if (a.arg(1).isnil()) "no value" else LuaTypes.typeOf(a.arg(1))})")
             if (a.arg(1).tojstring() != "count") throw LuaError("collectgarbage must be called with 'count'; use gcinfo() instead")
-            LuaValue.valueOf(Math.floor((Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / 1024.0))
+            LuaValue.valueOf(Math.floor(rt.vm.memory() / 1024.0))
         })
         g.set("printidentity", fnv { OutputLog.print("Current identity is 2"); LuaValue.NONE })
-        g.set("gcinfo", fnv { LuaValue.valueOf(Math.floor((Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / 1024.0)) })
+        g.set("gcinfo", fnv { LuaValue.valueOf(Math.floor(rt.vm.memory() / 1024.0)) })
 
         // task library
         val task = LuaTable()
@@ -213,7 +162,7 @@ object RobloxGlobals {
         task.set("cancel", fnv { a ->
             val th = a.arg(1) as? LuaThread
             if (th != null) {
-                if (th === rt.currentCoroutine() || th.status == "running" || th.status == "normal") throw LuaError("cannot cancel thread")
+                if (th == rt.currentCoroutine() || th.status == "running" || th.status == "normal") throw LuaError("cannot cancel thread")
                 rt.cancel(th)
             }
             LuaValue.NONE
@@ -273,71 +222,16 @@ object RobloxGlobals {
             })
         })
 
-        // Luau standard library additions
-        val math = g.get("math")
-        math.set("clamp", fnv { a -> val x = a.arg(1).checkdouble(); val mn = a.arg(2).checkdouble(); val mx = a.arg(3).checkdouble()
-            if (mn > mx) throw LuaError("max must be greater than or equal to min"); LuaValue.valueOf(x.coerceIn(mn, mx)) })
-        math.set("sign", fn1 { a -> val x = a.checkdouble(); LuaValue.valueOf(if (x > 0) 1 else if (x < 0) -1 else 0) })
-        math.set("round", fn1 { a -> val x = a.checkdouble(); LuaValue.valueOf(if (x >= 0) floor(x + 0.5) else -floor(-x + 0.5)) })
-        math.set("noise", fnv { a -> LuaValue.valueOf(Noise.perlin(a.arg(1).optdouble(0.0), a.arg(2).optdouble(0.0), a.arg(3).optdouble(0.0))) })
-        math.set("lerp", fnv { a -> val x = a.arg(1).checkdouble(); LuaValue.valueOf(x + (a.arg(2).checkdouble() - x) * a.arg(3).checkdouble()) })
-        math.set("map", fnv { a ->
-            val x = a.arg(1).checkdouble(); val i0 = a.arg(2).checkdouble(); val i1 = a.arg(3).checkdouble(); val o0 = a.arg(4).checkdouble(); val o1 = a.arg(5).checkdouble()
-            LuaValue.valueOf(o0 + (x - i0) * (o1 - o0) / (i1 - i0))
-        })
+        g.get("table").set("getn", fn1 { a -> LuaValue.valueOf(a.length()) })
 
-        val string = g.get("string")
-        string.set("split", fnv { a ->
-            val s = a.arg(1).checkjstring(); val sep = a.arg(2).optjstring(",")
-            val t = LuaTable()
-            val parts = if (sep.isEmpty()) s.map { it.toString() } else s.split(sep)
-            parts.forEach { t.insert(0, LuaValue.valueOf(it)) }
-            t
-        })
-
-        val table = g.get("table")
-        table.set("find", fnv { a ->
-            val t = a.arg(1).checktable(); val v = a.arg(2); val init = a.arg(3).optint(1)
-            var r: LuaValue = LuaValue.NIL
-            for (i in init..t.length()) if (t.get(i).eq_b(v)) { r = LuaValue.valueOf(i); break }
-            r
-        })
-        table.set("clear", fn1 { a ->
-            val t = a.checktable()
-            val keys = ArrayList<LuaValue>()
-            var k = LuaValue.NIL
-            while (true) { val n = t.next(k); k = n.arg1(); if (k.isnil()) break; keys.add(k) }
-            keys.forEach { t.set(it, LuaValue.NIL) }
-            LuaValue.NONE
-        })
-        table.set("create", fnv { a -> val t = LuaTable(); val n = a.arg(1).checkint(); val v = a.arg(2); if (!v.isnil()) for (i in 1..n) t.set(i, v); t })
-        table.set("freeze", fn1 { it })
-        table.set("isfrozen", fn1 { LuaValue.FALSE })
-        table.set("clone", fn1 { a ->
-            val src = a.checktable(); val t = LuaTable()
-            var k = LuaValue.NIL
-            while (true) { val n = src.next(k); k = n.arg1(); if (k.isnil()) break; t.set(k, n.arg(2)) }
-            t
-        })
-        table.set("move", fnv { a ->
-            val src = a.arg(1).checktable(); val f = a.arg(2).checkint(); val e = a.arg(3).checkint(); val tpos = a.arg(4).checkint()
-            val dst = if (a.arg(5).istable()) a.arg(5) as LuaTable else src
-            if (tpos > f) for (i in e downTo f) dst.set(tpos + i - f, src.get(i)) else for (i in f..e) dst.set(tpos + i - f, src.get(i))
-            dst
-        })
-        table.set("getn", fn1 { a -> LuaValue.valueOf(a.length()) })
-
-        val utf8 = LuaTable()
-        utf8.set("char", fnv { a -> val sb = StringBuilder(); for (i in 1..a.narg()) sb.appendCodePoint(a.arg(i).checkint()); LuaValue.valueOf(sb.toString()) })
-        utf8.set("len", fn1 { a -> val s = String(a.checkstring().m_bytes, a.checkstring().m_offset, a.checkstring().m_length, Charsets.UTF_8); LuaValue.valueOf(s.codePointCount(0, s.length)) })
-        utf8.set("charpattern", "[\u0000-\u007FÂ-ý][\u0080-¿]*")
+        val utf8 = g.get("utf8")
         fun extendsGrapheme(c: Int) = c in 0x0300..0x036F || c in 0x0483..0x0489 || c in 0x0591..0x05BD || c in 0x0610..0x061A || c in 0x064B..0x065F ||
             c == 0x0E31 || c in 0x0E34..0x0E3A || c in 0x0E47..0x0E4E || c in 0x1AB0..0x1AFF || c in 0x1DC0..0x1DFF ||
             c == 0x200C || c == 0x200D || c in 0x20D0..0x20FF || c in 0xFE00..0xFE0F || c in 0xFE20..0xFE2F ||
             c in 0x1F3FB..0x1F3FF || c in 0xE0020..0xE007F || c in 0xE0100..0xE01EF
         utf8.set("graphemes", fnv { a ->
             val str = a.arg(1).checkstring()
-            val bytes = str.m_bytes.copyOfRange(str.m_offset, str.m_offset + str.m_length)
+            val bytes = str.bytes
             val len = bytes.size.toLong()
             fun norm(v: Long) = if (v < 0) maxOf(len + v + 1, 1L) else v
             val start = maxOf(norm(a.arg(2).optlong(1L)), 1L).toInt()
@@ -366,7 +260,6 @@ object RobloxGlobals {
         })
         utf8.set("nfcnormalize", fn1 { v -> v.checkstring() })
         utf8.set("nfdnormalize", fn1 { v -> v.checkstring() })
-        g.set("utf8", utf8)
     }
 }
 
@@ -508,7 +401,7 @@ object PluginApi {
                     }
                 }
             }
-            rt.globals.yield(LuaValue.NONE)
+            yieldNow()
         })
         val mt = LuaTable(); mt.set("__type", "Instance"); t.setmetatable(mt)
         return t

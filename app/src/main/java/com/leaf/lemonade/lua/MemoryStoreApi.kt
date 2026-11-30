@@ -1,9 +1,9 @@
 package com.leaf.lemonade.lua
 
-import org.luaj.vm2.LuaError
-import org.luaj.vm2.LuaTable
-import org.luaj.vm2.LuaValue
-import org.luaj.vm2.Varargs
+import com.leaf.lemonade.luau.LuaError
+import com.leaf.lemonade.luau.LuaTable
+import com.leaf.lemonade.luau.LuaValue
+import com.leaf.lemonade.luau.Varargs
 import java.util.WeakHashMap
 
 object MemoryStoreApi {
@@ -94,13 +94,10 @@ object MemoryStoreApi {
         d.entries.removeIf { it.value.expires <= t }
     }
 
-    private fun yieldFrame(rt: LuaRuntime) {
-        val co = rt.currentCoroutine() ?: return
-        rt.mainQueue.add { rt.resume(co, LuaValue.NONE) }
-        rt.globals.yield(LuaValue.NONE)
-    }
+    private fun yieldFrame(rt: LuaRuntime) = rt.yieldFrame()
 
     private fun consume(rt: LuaRuntime, st: State, n: Int) {
+        if (rt.replay) return
         val t = rt.time
         val limit = 1000.0 + 120.0 * players(rt)
         if (st.lastBudget < 0) st.lastBudget = t

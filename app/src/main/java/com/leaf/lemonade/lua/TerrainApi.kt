@@ -5,10 +5,10 @@ import com.leaf.lemonade.engine.TerrainMaterials
 import com.leaf.lemonade.engine.TerrainOps
 import com.leaf.lemonade.engine.TerrainStore
 import com.leaf.lemonade.model.*
-import org.luaj.vm2.LuaError
-import org.luaj.vm2.LuaTable
-import org.luaj.vm2.LuaValue
-import org.luaj.vm2.Varargs
+import com.leaf.lemonade.luau.LuaError
+import com.leaf.lemonade.luau.LuaTable
+import com.leaf.lemonade.luau.LuaValue
+import com.leaf.lemonade.luau.Varargs
 import kotlin.math.floor
 
 /** Workspace.Terrain's scripting API (fills, voxel reads/writes, material colors, cell math). */

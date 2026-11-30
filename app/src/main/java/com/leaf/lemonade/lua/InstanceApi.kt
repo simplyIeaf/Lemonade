@@ -4,11 +4,11 @@ import com.leaf.lemonade.core.OutputLog
 import com.leaf.lemonade.engine.Geometry
 import com.leaf.lemonade.engine.PartPhysics
 import com.leaf.lemonade.model.*
-import org.luaj.vm2.LuaError
-import org.luaj.vm2.LuaTable
-import org.luaj.vm2.LuaUserdata
-import org.luaj.vm2.LuaValue
-import org.luaj.vm2.Varargs
+import com.leaf.lemonade.luau.LuaError
+import com.leaf.lemonade.luau.LuaTable
+import com.leaf.lemonade.luau.LuaUserdata
+import com.leaf.lemonade.luau.LuaValue
+import com.leaf.lemonade.luau.Varargs
 import kotlin.math.PI
 
 private const val DEG = (180.0 / PI).toFloat()
@@ -28,7 +28,7 @@ class InstanceApi(val rt: LuaRuntime) {
         "GetActor", "GetDebugId", "IsPropertyModified", "ResetPropertyToDefault",
     )
 
-    private val classMethods: Map<String, Set<String>> = mapOf(
+    private val classMethods: Map<String, Set<String>> = ExtraServices.methods + mapOf(
         "BasePart" to setOf("GetMass", "ApplyImpulse", "ApplyAngularImpulse", "GetConnectedParts", "GetTouchingParts", "GetRootPart",
             "SetNetworkOwner", "GetNetworkOwner", "CanSetNetworkOwnership", "BreakJoints", "MakeJoints", "Resize", "GetVelocityAtPosition",
             "GetPivot", "PivotTo", "IsGrounded", "GetJoints"),
@@ -135,7 +135,7 @@ class InstanceApi(val rt: LuaRuntime) {
         val m = rt.instanceMeta
         m.set("__type", "Instance")
         m.set(LuaValue.INDEX, fn2 { self, key -> index(self.touserdata() as Instance, key.tojstring()) })
-        m.set(LuaValue.NEWINDEX, object : org.luaj.vm2.lib.ThreeArgFunction() {
+        m.set(LuaValue.NEWINDEX, object : com.leaf.lemonade.luau.ThreeArgFunction() {
             override fun call(self: LuaValue, key: LuaValue, v: LuaValue): LuaValue {
                 newIndex(self.touserdata() as Instance, key.tojstring(), v); return LuaValue.NONE
             }
@@ -166,7 +166,7 @@ class InstanceApi(val rt: LuaRuntime) {
     }
 
     fun signal(owner: Any, name: String): LuaValue = LuaUserdata(SignalRef(owner, name), signalMeta)
-    private fun connectionValue(c: Connection): LuaValue = LuaUserdata(c, connMeta)
+    fun connectionValue(c: Connection): LuaValue = LuaUserdata(c, connMeta)
 
     private fun methodAllowed(inst: Instance, name: String): Boolean {
         if (name in commonMethods) return true
@@ -482,6 +482,7 @@ class InstanceApi(val rt: LuaRuntime) {
         // them, and plugins rely on that (`pcall(function() return obj.TextScaled end)` to test
         // "is this a text object?").
         MEMBER_OWNERS[key]?.let { owners -> if (owners.none { inst.isA(it) }) throw LuaError("$key is not a valid member of ${inst.className} \"${inst.fullName()}\"") }
+        if (inst.className in ExtraServices.noop) return methodCache.getOrPut("__noop") { fnv { LuaValue.NONE } }
         // Our class/property database is incomplete, so unknown members read as nil instead of erroring.
         if (warnedMissing.add(inst.className + "." + key)) OutputLog.warn("$key is not a known member of ${inst.className} (treated as nil)")
         return LuaValue.NIL
@@ -734,7 +735,7 @@ class InstanceApi(val rt: LuaRuntime) {
                 else -> LuaValue.NIL
             }
         })
-        mt.set(LuaValue.NEWINDEX, object : org.luaj.vm2.lib.ThreeArgFunction() {
+        mt.set(LuaValue.NEWINDEX, object : com.leaf.lemonade.luau.ThreeArgFunction() {
             override fun call(self: LuaValue, k: LuaValue, v: LuaValue): LuaValue {
                 when (k.tojstring()) {
                     "Looped" -> st?.let { ea.adjust(it, looped = v.toboolean()) }
@@ -804,7 +805,7 @@ class InstanceApi(val rt: LuaRuntime) {
                 else -> LuaValue.NIL
             }
         })
-        mt.set(LuaValue.NEWINDEX, object : org.luaj.vm2.lib.ThreeArgFunction() {
+        mt.set(LuaValue.NEWINDEX, object : com.leaf.lemonade.luau.ThreeArgFunction() {
             override fun call(self: LuaValue, k: LuaValue, v: LuaValue): LuaValue {
                 when (k.tojstring()) {
                     "Looped" -> { looped = v.toboolean(); st?.let { play?.adjustTrack(it, looped = looped) } }

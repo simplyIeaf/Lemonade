@@ -64,7 +64,7 @@ class UndoManager(private val studio: Studio) {
     private fun notifyPlugins(event: String, label: String) {
         synchronized(studio.lock) {
             val chs = studio.editModel.findService("ChangeHistoryService") ?: return
-            try { studio.editRuntime.fire(chs, event, org.luaj.vm2.LuaValue.valueOf(label)) } catch (_: Exception) {}
+            try { studio.editRuntime.fire(chs, event, com.leaf.lemonade.luau.LuaValue.valueOf(label)) } catch (_: Exception) {}
         }
     }
 
