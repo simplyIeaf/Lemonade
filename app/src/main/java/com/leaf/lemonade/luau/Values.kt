@@ -165,6 +165,7 @@ abstract class LuaValue : Varargs() {
         fun valueOf(s: String): LuaValue = LuaString(s)
         fun valueOf(b: ByteArray): LuaValue = LuaString(b)
 
+        @JvmName("varargsOfArray")
         fun varargsOf(a: Array<LuaValue>): Varargs = ArrayVarargs(a)
         fun varargsOf(vararg a: LuaValue): Varargs = ArrayVarargs(arrayOf(*a))
         fun varargsOf(a: LuaValue, rest: Varargs): Varargs = PairVarargs(a, rest)
