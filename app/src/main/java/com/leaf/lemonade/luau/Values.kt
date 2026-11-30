@@ -57,7 +57,7 @@ abstract class LuaValue : Varargs() {
 
     abstract fun type(): Int
     abstract fun typename(): String
-    open fun isnil() = false
+    override fun isnil() = false
     open fun isboolean() = false
     open fun isnumber() = false
     open fun isstring() = false
@@ -65,12 +65,12 @@ abstract class LuaValue : Varargs() {
     open fun isfunction() = false
     open fun isuserdata() = false
     open fun isthread() = false
-    open fun toboolean() = true
-    open fun todouble(): Double = 0.0
+    override fun toboolean() = true
+    override fun todouble(): Double = 0.0
     fun tofloat(): Float = todouble().toFloat()
     fun toint(): Int = todouble().toLong().toInt()
     fun tolong(): Long = todouble().toLong()
-    open fun tojstring(): String = typename()
+    override fun tojstring(): String = typename()
     open fun touserdata(): Any? = null
     open fun getmetatable(): LuaValue? = null
     open fun length(): Int = throw LuaError("attempt to get length of a ${typename()} value")
