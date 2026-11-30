@@ -10,9 +10,10 @@ use jni::objects::{GlobalRef, JByteArray, JClass, JLongArray, JObject, JObjectAr
 use jni::sys::{jboolean, jlong, jobject};
 use jni::{JNIEnv, JavaVM};
 use mlua::{
-    Compiler, Error, Function, Lua, MultiValue, Table, Thread, ThreadStatus, UserData, UserDataMethods, Value,
-    VmState,
+    Error, Function, Lua, MultiValue, Table, Thread, UserData, UserDataMethods, Value, VmState,
 };
+use mlua::chunk::{ChunkMode, Compiler};
+use mlua::thread::ThreadStatus;
 
 type R<T> = Result<T, String>;
 
@@ -858,7 +859,7 @@ pub extern "system" fn Java_com_leaf_lemonade_luau_LuauNative_load<'l>(
         let vm = vm_of(h);
         let bytes = je(env.convert_byte_array(&src))?;
         let nm: String = je(env.get_string(&name))?.into();
-        let mut chunk = vm.lua.load(bytes).set_name(format!("={}", nm)).set_mode(mlua::ChunkMode::Text);
+        let mut chunk = vm.lua.load(bytes).set_name(format!("={}", nm)).set_mode(ChunkMode::Text);
         if envid != 0 {
             chunk = chunk.set_environment(vm.table(envid)?);
         }
@@ -962,7 +963,7 @@ pub extern "system" fn Java_com_leaf_lemonade_luau_LuauNative_check<'l>(
         let bytes = je(env.convert_byte_array(&src))?;
         let nm: String = je(env.get_string(&name))?.into();
         let res = SCRATCH.with(|l| {
-            l.load(bytes).set_name(format!("={}", nm)).set_mode(mlua::ChunkMode::Text).into_function().map(|_| ())
+            l.load(bytes).set_name(format!("={}", nm)).set_mode(ChunkMode::Text).into_function().map(|_| ())
         });
         match res {
             Ok(()) => Ok(std::ptr::null_mut()),
