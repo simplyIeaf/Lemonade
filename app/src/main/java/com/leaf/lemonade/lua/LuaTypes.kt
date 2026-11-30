@@ -67,7 +67,8 @@ object LuaTypes {
         mt.set("__type", typeName)
         mt.set(LuaValue.INDEX, fn2 { self, key ->
             val k = key.tojstring()
-            index(self.touserdata(), k) ?: throw LuaError("$k is not a valid member of $typeName")
+            val userdata = self.touserdata() ?: throw LuaError("Invalid userdata for $typeName")
+            index(userdata, k) ?: throw LuaError("$k is not a valid member of $typeName")
         })
         mt.set(LuaValue.NEWINDEX, fn2 { _, key -> throw LuaError("${key.tojstring()} cannot be assigned to") })
         mt.set(LuaValue.TOSTRING, fn1 { LuaValue.valueOf(it.touserdata().toString()) })
