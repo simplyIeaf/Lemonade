@@ -137,7 +137,7 @@ class InstanceApi(val rt: LuaRuntime) {
         m.set(LuaValue.INDEX, fn2 { self, key -> index(self.touserdata() as Instance, key.tojstring()) })
         m.set(LuaValue.NEWINDEX, object : com.leaf.lemonade.luau.ThreeArgFunction() {
             override fun call(self: LuaValue, key: LuaValue, v: LuaValue): LuaValue {
-                newIndex(self.touserdata() as Instance, key.tojstring(), v); return LuaValue.NONE
+                newIndex(self.touserdata() as Instance, key.tojstring(), v); return LuaValue.NIL
             }
         })
         m.set(LuaValue.TOSTRING, fn1 { LuaValue.valueOf((it.touserdata() as Instance).name) })
@@ -743,7 +743,7 @@ class InstanceApi(val rt: LuaRuntime) {
                     "TimePosition" -> st?.let { ea.adjust(it, time = v.optdouble(0.0).toFloat()) }
                     else -> (self as LuaTable).rawset(k, v)
                 }
-                return LuaValue.NONE
+                return LuaValue.NIL
             }
         })
         t.setmetatable(mt)
@@ -813,7 +813,7 @@ class InstanceApi(val rt: LuaRuntime) {
                     "TimePosition" -> st?.let { play?.adjustTrack(it, time = v.optdouble(0.0).toFloat()) }
                     else -> (self as LuaTable).rawset(k, v)
                 }
-                return LuaValue.NONE
+                return LuaValue.NIL
             }
         })
         t.setmetatable(mt)
