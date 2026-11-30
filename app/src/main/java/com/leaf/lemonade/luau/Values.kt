@@ -15,11 +15,11 @@ abstract class Varargs {
         return ArrayVarargs(Array(n - start + 1) { arg(start + it) })
     }
     fun toList(): List<LuaValue> = List(narg()) { arg(it + 1) }
-    fun tojstring(): String = arg1().tojstring()
-    fun eq_b(o: LuaValue): Boolean = arg1().raweq(o)
-    fun toboolean(): Boolean = arg1().toboolean()
-    fun todouble(): Double = arg1().todouble()
-    fun isnil(): Boolean = arg1().isnil()
+    open fun tojstring(): String = arg1().tojstring()
+    open fun eq_b(o: LuaValue): Boolean = arg1().raweq(o)
+    open fun toboolean(): Boolean = arg1().toboolean()
+    open fun todouble(): Double = arg1().todouble()
+    open fun isnil(): Boolean = arg1().isnil()
 }
 
 class ArrayVarargs(val items: Array<LuaValue>) : Varargs() {
