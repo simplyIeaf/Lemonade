@@ -246,7 +246,7 @@ class LuaRuntime(val studio: Studio, val dm: DataModel, val isPlay: Boolean) {
         yieldNow()
     }
 
-    fun fire(owner: Any, name: String, vararg args: LuaValue) = fireArgs(owner, name, LuaValue.varargsOf(args))
+    fun fire(owner: Any, name: String, vararg args: LuaValue) = fireArgs(owner, name, LuaValue.varargsOf(args.toList()))
 
     fun fireArgs(owner: Any, name: String, args: Varargs) {
         if (stopped) return
@@ -315,7 +315,7 @@ class LuaRuntime(val studio: Studio, val dm: DataModel, val isPlay: Boolean) {
         OutputLog.error(cleanError(msg))
     }
 
-    /** LuaJ keeps the "=" chunk-name prefix in messages; strip it so errors read "Workspace.Script:3: ...". */
+    /** Luau keeps the "=" chunk-name prefix in messages; strip it so errors read "Workspace.Script:3: ...". */
     fun cleanError(m: String) = m.replace(Regex("(^|\\s)=(?=[^=:\\n]+:\\d+)"), "$1")
 
     var replay = false
