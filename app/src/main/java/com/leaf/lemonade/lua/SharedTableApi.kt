@@ -83,7 +83,7 @@ object SharedTableApi {
         lib.set("cloneAndFreeze", fnv { a -> copy(self(a.arg(1)), a.arg(2).optboolean(false), true) })
         lib.set("isFrozen", fn1 { LuaValue.valueOf(self(it).frozen) })
         lib.set("size", fn1 { LuaValue.valueOf(self(it).map.size) })
-        lib.set("clear", fn1 { val st = self(it); writable(st); st.map.clear(); LuaValue.NONE })
+        lib.set("clear", fnv { a -> val st = self(a.arg(1)); writable(st); st.map.clear(); LuaValue.NONE })
         lib.set("increment", fnv { a ->
             val st = self(a.arg(1)); writable(st)
             val k = a.arg(2); checkKey(k)
