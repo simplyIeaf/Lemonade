@@ -513,6 +513,17 @@ class PlaySession(val studio: Studio, val dm: DataModel) : TreeListener {
         dead = false
         emote = null
         hrp = root; humanoid = hum; character = model
+        dm.findService("StarterPlayer")?.let { spl ->
+            fun num(n: String) = (spl.get(n) as? Number)?.toFloat()
+            num("CharacterWalkSpeed")?.let { hum.set("WalkSpeed", it, false) }
+            num("CharacterJumpPower")?.let { hum.set("JumpPower", it, false) }
+            num("CharacterJumpHeight")?.let { hum.set("JumpHeight", it, false) }
+            num("CharacterMaxSlopeAngle")?.let { hum.set("MaxSlopeAngle", it, false) }
+            num("HealthDisplayDistance")?.let { hum.set("HealthDisplayDistance", it, false) }
+            num("NameDisplayDistance")?.let { hum.set("NameDisplayDistance", it, false) }
+            (spl.get("CharacterUseJumpPower") as? Boolean)?.let { hum.set("UseJumpPower", it, false) }
+            (spl.get("CharacterBreakJointsOnDeath") as? Boolean)?.let { hum.set("BreakJointsOnDeath", it, false) }
+        }
         writeCharacter(0f)
         dm.findService("StarterPlayer")?.findFirstChild("StarterCharacterScripts")?.children?.forEach { c -> c.cloneTree().attachRaw(model) }
         // Every Roblox character has an Animate script whose StringValues/Animations list its
@@ -2428,6 +2439,7 @@ class PlaySession(val studio: Studio, val dm: DataModel) : TreeListener {
                 set("TextSource", LuaTable().apply { set("UserId", 1); set("Name", p.name) })
                 set("TextChannel", rt.wrap(general))
             }
+            rt.fire(dm.getService("TextChatService"), "SendingMessage", msg)
             rt.fire(general, "MessageReceived", msg)
             rt.fire(dm.getService("TextChatService"), "MessageReceived", msg)
         }

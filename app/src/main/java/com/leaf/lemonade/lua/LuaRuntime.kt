@@ -100,6 +100,7 @@ class LuaRuntime(val studio: Studio, val dm: DataModel, val isPlay: Boolean) {
         override fun propChanged(inst: Instance, name: String) {
             if (stopped) return
             if (name == "Name" && childWaits.isNotEmpty()) checkChildWaits()
+            if (inst.className == "Lighting" && hasConn(inst, "LightingChanged")) fire(inst, "LightingChanged", LuaValue.FALSE)
             if (isPlay && name == "Disabled" && inst.isA("BaseScript") && inst["Disabled"] == false) play?.maybeRunScript(inst)
             val m = conns[inst] ?: return
             val disp = PropNames.display(name)

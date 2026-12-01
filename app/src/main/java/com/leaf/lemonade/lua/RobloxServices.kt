@@ -185,6 +185,7 @@ object RobloxServices {
             // ------------------------------------------------ StarterGui
             "SetCore" -> {
                 val what = a2.tojstring()
+                ModernApi.storeCore(what, rt.fromLua(a.arg(3), null))
                 if (what == "SendNotification" && a.arg(3).istable()) {
                     val t = a.arg(3)
                     studio.toast("${t.get("Title").optjstring("")}: ${t.get("Text").optjstring("")}")

@@ -171,6 +171,7 @@ class InstanceApi(val rt: LuaRuntime) {
 
     private fun methodAllowed(inst: Instance, name: String): Boolean {
         if (name in commonMethods) return true
+        if (ModernApi.handles(inst, name)) return true
         for ((cls, set) in classMethods) if (name in set && inst.isA(cls)) return true
         return false
     }
@@ -488,6 +489,7 @@ class InstanceApi(val rt: LuaRuntime) {
         // "is this a text object?").
         MEMBER_OWNERS[key]?.let { owners -> if (owners.none { inst.isA(it) }) throw LuaError("$key is not a valid member of ${inst.className} \"${inst.fullName()}\"") }
         if (inst.className in ExtraServices.noop) return methodCache.getOrPut("__noop") { fnv { LuaValue.NONE } }
+        ServiceDefaults.get(inst.className, key)?.let { return it }
         DumpApi.property(rt, inst.className, key)?.let { return DumpApi.propertyDefault(it) }
         if (DumpApi.classes(rt).containsKey(inst.className)) throw LuaError("$key is not a valid member of ${inst.className} \"${inst.fullName()}\"")
         if (warnedMissing.add(inst.className + "." + key)) OutputLog.warn("$key is not a known member of ${inst.className} (treated as nil)")
@@ -834,9 +836,11 @@ class InstanceApi(val rt: LuaRuntime) {
     private fun self(a: Varargs, name: String): Instance =
         a.arg(1).udOrNull<Instance>() ?: throw LuaError("Expected ':' not '.' calling member function $name")
 
-    fun callMethod(name: String, a: Varargs): Varargs {
-        val inst = self(a, name)
+    fun callMethod(name0: String, a: Varargs): Varargs {
+        val inst = self(a, name0)
+        val name = ModernApi.canonical(inst, name0)
         val a2 = a.arg(2)
+        ModernApi.call(this, rt, inst, name, a)?.let { return it }
         if (inst.className == "CollectionService" && name in setOf("AddTag", "RemoveTag", "HasTag", "GetTags")) return collectionCall(name, a)
         return when (name) {
             "FindFirstChild" -> rt.wrap(inst.findFirstChild(a2.checkjstring(), a.arg(3).toboolean()))
