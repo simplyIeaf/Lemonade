@@ -49,7 +49,7 @@ class InstanceApi(val rt: LuaRuntime) {
         "Players" to setOf("GetPlayers", "GetPlayerFromCharacter", "GetPlayerByUserId", "GetUserIdFromNameAsync", "GetNameFromUserIdAsync",
             "GetUserThumbnailAsync", "GetHumanoidDescriptionFromUserId"),
         "Player" to setOf("Kick", "LoadCharacter", "GetMouse", "IsInGroup", "GetRankInGroup", "GetRoleInGroup", "DistanceFromCharacter",
-            "IsFriendsWith", "HasAppearanceLoaded", "GetJoinData", "ClearCharacterAppearance", "GetNetworkPing"),
+            "IsFriendsWith", "HasAppearanceLoaded", "GetJoinData", "ClearCharacterAppearance", "GetNetworkPing", "AddReplicationFocus", "RemoveReplicationFocus", "RequestStreamAroundAsync"),
         "RunService" to setOf("IsStudio", "IsRunning", "IsServer", "IsClient", "IsEdit", "IsRunMode", "BindToRenderStep", "UnbindFromRenderStep", "BindToSimulation", "BindToAnimation"),
         "TweenService" to setOf("Create", "GetValue", "SmoothDamp"),
         "Debris" to setOf("AddItem", "addItem"),
@@ -336,7 +336,7 @@ class InstanceApi(val rt: LuaRuntime) {
                 "CollisionsEnabled", "AngleSnapEnabled", "AngleSnapIncrement", "LinearSnapEnabled", "LinearSnapIncrement", "HoverAnimateFrequency", "GeometrySnapColor"),
             "Players" to setOf("LocalPlayer", "MaxPlayers"),
             "Humanoid" to setOf("Health", "RootPart", "MoveDirection", "FloorMaterial", "Jump", "SeatPart", "Sit", "PlatformStand", "AutoRotate", "UseJumpPower", "JumpHeight", "RigType"),
-            "Workspace" to setOf("DistributedGameTime", "CurrentCamera", "Gravity", "StreamingEnabled"),
+            "Workspace" to setOf("DistributedGameTime", "CurrentCamera", "Gravity", "StreamingEnabled", "StreamingMinRadius", "StreamingTargetRadius", "StreamOutBehavior", "ModelStreamingBehavior", "StreamingIntegrityMode", "PredictiveStreamingMode"),
             "Camera" to setOf("ViewportSize", "CFrame", "Focus", "CameraSubject", "CameraType", "FieldOfView"),
             "Lighting" to setOf("TimeOfDay", "ClockTime", "Brightness", "Ambient", "OutdoorAmbient", "FogEnd", "FogStart", "FogColor", "GlobalShadows"),
             "UserInputService" to setOf("TouchEnabled", "KeyboardEnabled", "MouseEnabled", "GamepadEnabled", "VREnabled", "MouseBehavior", "MouseIconEnabled", "AccelerometerEnabled", "GyroscopeEnabled", "ModalEnabled"),
@@ -603,7 +603,7 @@ class InstanceApi(val rt: LuaRuntime) {
 
     private fun workspaceParts(): List<Instance> {
         val ws = rt.dm.findService("Workspace") ?: return emptyList()
-        return if (rt.dm === rt.studio.model) rt.studio.renderParts() else partsIn(ws)
+        return if (rt.dm === rt.studio.model) rt.studio.allRenderParts() else partsIn(ws)
     }
 
     private fun filterFrom(params: LuaValue): (Instance) -> Boolean {

@@ -27,6 +27,8 @@ import kotlin.math.sqrt
 class PlaySession(val studio: Studio, val dm: DataModel) : TreeListener {
     val rt = LuaRuntime(studio, dm, true).also { it.play = this }
     var player: Instance? = null
+    val streaming = Streaming(this, studio, dm)
+    fun physicsRebuild() { physicsDirty = true }
     var character: Instance? = null
     private var hrp: Instance? = null
     private var humanoid: Instance? = null
@@ -211,6 +213,11 @@ class PlaySession(val studio: Studio, val dm: DataModel) : TreeListener {
         dm.findService("StarterPack")?.children?.forEach { c -> c.cloneTree().setParent(p.findFirstChild("Backpack")) }
         dm.findService("ReplicatedFirst")?.descendants()?.forEach { maybeRunScript(it) }
         spawnCharacter()
+        streaming.update(0f, 0.0, true)
+        if (streaming.enabled) {
+            streaming.persistentLoadedFired = true
+            rt.fire(dm.workspace, "PersistentLoaded", rt.wrap(p))
+        }
         systemMessage("Chat '/?' or '/help' for a list of chat commands.", 0xFFB4B4B4.toInt())
     }
 
@@ -335,6 +342,7 @@ class PlaySession(val studio: Studio, val dm: DataModel) : TreeListener {
     private fun inWorkspace(i: Instance?): Boolean { val ws = dm.workspace; return i != null && (i === ws || i.isDescendantOf(ws)) }
 
     override fun childAdded(parent: Instance, child: Instance) {
+        if (inWorkspace(parent)) streaming.markTreeChanged()
         if (physicsDirty || !inWorkspace(parent) || !physicsRelevant(child)) return
         val sub = listOf(child) + child.descendants()
         if (sub.any { it.isA("JointInstance") || it.className == "WeldConstraint" || it.isA("Constraint") || it.isA("BodyMover") || it.isA("Humanoid") }) { physicsDirty = true; return }
@@ -353,6 +361,7 @@ class PlaySession(val studio: Studio, val dm: DataModel) : TreeListener {
     }
 
     override fun childRemoved(parent: Instance, child: Instance) {
+        if (inWorkspace(parent)) streaming.markTreeChanged()
         if (physicsDirty || !inWorkspace(parent) || !physicsRelevant(child)) return
         val sub = listOf(child) + child.descendants()
         val gone = Collections.newSetFromMap(IdentityHashMap<Instance, Boolean>()).also { it.addAll(sub) }
@@ -2078,6 +2087,7 @@ class PlaySession(val studio: Studio, val dm: DataModel) : TreeListener {
         val dt = dt0.coerceIn(0f, 1f / 15f)
         time += dt
         val t0 = System.nanoTime()
+        streaming.update(dt, time)
         if (physicsDirty) rebuildPhysics()
         val t1 = System.nanoTime()
         val rs = runService

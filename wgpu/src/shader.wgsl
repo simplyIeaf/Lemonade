@@ -52,6 +52,9 @@ struct VOut {
   @location(5) uv: vec2<f32>,
   @location(6) tan: vec3<f32>,
   @location(7) bit: vec3<f32>,
+  @location(8) @interpolate(flat) surf: f32,
+  @location(9) sp: vec2<f32>,
+  @location(10) fsz: vec2<f32>,
 };
 
 fn to_wgpu(c: vec4<f32>) -> vec4<f32> {
@@ -84,6 +87,26 @@ fn vs_main(in: VIn) -> VOut {
   o.uv = in.uv;
   o.tan = vec3<f32>(1.0, 0.0, 0.0);
   o.bit = vec3<f32>(0.0, 0.0, 1.0);
+  {
+    let slen = vec3<f32>(length(in.m0.xyz), length(in.m1.xyz), length(in.m2.xyz));
+    let san = abs(in.nrm.xyz);
+    let syf = san.y > san.x && san.y > san.z;
+    let sxf = !syf && san.x > san.z;
+    let spos = in.pos * slen + slen * 0.5;
+    if (syf) {
+      o.sp = spos.xz;
+      o.fsz = slen.xz;
+      o.surf = select(in.e1.y, in.e0.y, in.nrm.y > 0.0);
+    } else if (sxf) {
+      o.sp = spos.zy;
+      o.fsz = slen.zy;
+      o.surf = select(in.e1.x, in.e0.x, in.nrm.x > 0.0);
+    } else {
+      o.sp = spos.xy;
+      o.fsz = slen.xy;
+      o.surf = select(in.e1.z, in.e0.z, in.nrm.z > 0.0);
+    }
+  }
   if (in.iparams.z > 1.5 && in.iparams.z < 3.5) {
     let len = vec3<f32>(length(in.m0.xyz), length(in.m1.xyz), length(in.m2.xyz));
     let an = abs(in.nrm.xyz);
@@ -184,6 +207,59 @@ fn fog_amount(dist: f32) -> f32 {
   return smoothstep(900.0, 5000.0, dist) * 0.7;
 }
 
+fn stud_shade(f: vec2<f32>, rad: f32) -> f32 {
+  let l = vec2<f32>(-0.62, 0.78);
+  let r = length(f);
+  let inside = 1.0 - smoothstep(rad - 0.012, rad + 0.012, r);
+  let rim = smoothstep(rad - 0.09, rad, r) * inside;
+  let side = dot(f / max(r, 0.001), l);
+  let shadow = (1.0 - smoothstep(rad, rad + 0.1, length(f + l * 0.05))) * (1.0 - inside);
+  return 1.0 + inside * 0.05 + rim * side * 0.22 - shadow * 0.2;
+}
+
+fn surface_color(c0: vec3<f32>, s: f32, sp: vec2<f32>, fsz: vec2<f32>) -> vec3<f32> {
+  var c = c0;
+  if (s < 0.5 || s > 9.5) {
+    return c;
+  }
+  let f = fract(sp) - vec2<f32>(0.5);
+  let r = length(f);
+  let l = vec2<f32>(-0.62, 0.78);
+  if (s > 2.5 && s < 3.5) {
+    c = c * stud_shade(f, 0.29);
+  } else if (s > 3.5 && s < 4.5) {
+    let inside = 1.0 - smoothstep(0.278, 0.302, r);
+    let rim = smoothstep(0.2, 0.29, r) * inside;
+    c = c * (1.0 - inside * 0.16 - rim * dot(f / max(r, 0.001), l) * 0.2 + (1.0 - smoothstep(0.3, 0.36, r)) * (1.0 - inside) * 0.05);
+  } else if (s > 4.5 && s < 5.5) {
+    c = c * (stud_shade(f, 0.29) * (1.0 - (1.0 - smoothstep(0.12, 0.14, r)) * 0.18));
+  } else if (s > 1.5 && s < 2.5) {
+    let t = fract((sp.x + sp.y) * 1.25);
+    c = c * mix(1.0, 0.84, smoothstep(0.82, 0.88, t) * (1.0 - smoothstep(0.94, 1.0, t)));
+  } else if (s > 0.5 && s < 1.5) {
+    let g = abs(fract(sp * 2.0) - vec2<f32>(0.5));
+    let cr = max(step(g.x, 0.05) * step(g.y, 0.22), step(g.y, 0.05) * step(g.x, 0.22));
+    c = c * (1.0 - 0.14 * cr);
+  } else {
+    let d = sp - fsz * 0.5;
+    let rr = length(d);
+    let yellow = vec3<f32>(0.96, 0.8, 0.16);
+    if (s > 6.5) {
+      if (rr < 0.75) {
+        c = mix(c, vec3<f32>(0.45, 0.45, 0.47), 1.0 - smoothstep(0.7, 0.75, rr));
+      }
+      if (s > 7.5 && rr < 0.75 && rr > 0.5) {
+        let a = atan2(d.y, d.x);
+        c = c * (0.75 + 0.25 * step(0.5, fract(a * 1.273)));
+      }
+    }
+    if (rr < 0.45) {
+      c = mix(c, yellow, 1.0 - smoothstep(0.4, 0.45, rr));
+    }
+  }
+  return c;
+}
+
 fn lit_color(in: VOut, front: bool) -> vec3<f32> {
   var n = normalize(in.normal);
   if (!front) {
@@ -202,6 +278,7 @@ fn lit_color(in: VOut, front: bool) -> vec3<f32> {
       n = normalize(normalize(in.tan) * tn.x + normalize(in.bit) * tn.y + n * max(tn.z, 0.25));
     }
   }
+  c = surface_color(c, in.surf, in.sp, in.fsz);
   var col: vec3<f32>;
   let spec_k = in.params.x;
   if (in.params.y > 0.5) {

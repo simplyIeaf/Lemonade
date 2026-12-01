@@ -195,10 +195,10 @@ object StepApi {
         if (!st.hooked) {
             st.hooked = true
             rt.connect(inst, "PreAnimation", object : com.leaf.lemonade.luau.OneArgFunction() {
-                override fun call(a: LuaValue): LuaValue { run(rt, st.anim, a.todouble().takeIf { it > 0.0 } ?: rt.frameDt); return LuaValue.NONE }
+                override fun call(a: LuaValue): LuaValue { run(rt, st.anim, a.todouble().takeIf { it > 0.0 } ?: rt.frameDt); return LuaValue.NIL }
             }, false)
             rt.connect(inst, "PreSimulation", object : com.leaf.lemonade.luau.OneArgFunction() {
-                override fun call(a: LuaValue): LuaValue { run(rt, st.sim, a.todouble().takeIf { it > 0.0 } ?: rt.frameDt); return LuaValue.NONE }
+                override fun call(a: LuaValue): LuaValue { run(rt, st.sim, a.todouble().takeIf { it > 0.0 } ?: rt.frameDt); return LuaValue.NIL }
             }, false)
         }
         st.seq += 1

@@ -2456,6 +2456,11 @@ class SceneRenderer(private val studio: Studio) : GLSurfaceView.Renderer {
     }
 
     private fun spawnBitmap(): Bitmap {
+        try {
+            studio.app.assets.open("spawn_location.png").use { st ->
+                android.graphics.BitmapFactory.decodeStream(st)?.let { return it }
+            }
+        } catch (_: Exception) {}
         run {
             val s = 256f
             val b = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
@@ -2616,7 +2621,7 @@ class SceneRenderer(private val studio: Studio) : GLSurfaceView.Renderer {
     }
 
     private class Translucent(val dist: Float, val mesh: Int, val model: FloatArray, val c: Color3, val a: Float, val spec: Float, val emissive: Float,
-                              val mode: Float, val scale: Float, val colorTex: Int, val normalTex: Int)
+                              val mode: Float, val scale: Float, val colorTex: Int, val normalTex: Int, val ex: FloatArray? = null)
 
     private val wgSingle = InstBuf()
     private val wgDouble = InstBuf()
@@ -3327,6 +3332,14 @@ class SceneRenderer(private val studio: Studio) : GLSurfaceView.Renderer {
                 }
             }
             val tint = if (g.kind == 2) g.tint else null
+            var surfEx: FloatArray? = null
+            if (g.kind == 0 && subs == null && !negate && g.mesh === cube) {
+                val r = surf(p, "RightSurface"); val tp = surf(p, "TopSurface"); val bk = surf(p, "BackSurface")
+                val l = surf(p, "LeftSurface"); val bt = surf(p, "BottomSurface"); val fr = surf(p, "FrontSurface")
+                if (r != 0f || tp != 0f || bk != 0f || l != 0f || bt != 0f || fr != 0f) {
+                    surfEx = floatArrayOf(r, tp, bk, 0f, l, bt, fr, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)
+                }
+            }
             for ((sm, col) in list) {
                 val id = wgMeshId(sm)
                 if (id < 0) continue
@@ -3334,12 +3347,12 @@ class SceneRenderer(private val studio: Studio) : GLSurfaceView.Renderer {
                 if (tint != null && mode == 0f) c = Color3(c.r * tint.x, c.g * tint.y, c.b * tint.z)
                 if (blend) {
                     val dx = g.cf.x - cp.x; val dy = g.cf.y - cp.y; val dz = g.cf.z - cp.z
-                    translucent.add(Translucent(dx * dx + dy * dy + dz * dz, id, model.copyOf(), c, alpha, spec, emissive, mode, scale, colorTex, normalTex))
-                } else (if (double) wgDouble else wgSingle).add(id, model, c.r, c.g, c.b, 1f, spec, emissive, mode, scale, colorTex, normalTex)
+                    translucent.add(Translucent(dx * dx + dy * dy + dz * dz, id, model.copyOf(), c, alpha, spec, emissive, mode, scale, colorTex, normalTex, surfEx))
+                } else (if (double) wgDouble else wgSingle).add(id, model, c.r, c.g, c.b, 1f, spec, emissive, mode, scale, colorTex, normalTex, surfEx)
             }
         } catch (e: Exception) { wgWarn("part ${p.name}: $e") }
         translucent.sortByDescending { it.dist }
-        for (t in translucent) wgBlend.add(t.mesh, t.model, t.c.r, t.c.g, t.c.b, t.a, t.spec, t.emissive, t.mode, t.scale, t.colorTex, t.normalTex)
+        for (t in translucent) wgBlend.add(t.mesh, t.model, t.c.r, t.c.g, t.c.b, t.a, t.spec, t.emissive, t.mode, t.scale, t.colorTex, t.normalTex, t.ex)
         try { wgDecals(cp) } catch (e: Exception) { wgWarn("decals: $e") }
         try { wgConstraints() } catch (e: Exception) { wgWarn("constraints: $e") }
         try { wgAdornments() } catch (e: Exception) { wgWarn("adornments: $e") }

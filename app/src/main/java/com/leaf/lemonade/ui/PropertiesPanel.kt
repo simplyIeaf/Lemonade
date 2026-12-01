@@ -82,7 +82,7 @@ class PropertiesPanel(ctx: Context, private val studio: Studio) : LinearLayout(c
             c("Emission", "Rate", "Lifetime", "Speed", "SpreadAngle", "EmissionDirection", "Drag", "Acceleration", "LockedToPart", "VelocityInheritance", "ZOffset", "Squash", "TimeScale")
             c("Light", "Ambient", "OutdoorAmbient", "ClockTime", "GeographicLatitude", "TimeOfDay", "ExposureCompensation", "GlobalShadows",
                 "FogColor", "FogEnd", "FogStart", "EnvironmentDiffuseScale", "EnvironmentSpecularScale", "ColorShift_Bottom", "ColorShift_Top", "Technology", "ShadowSoftness")
-            c("Game", "Gravity", "FallenPartsDestroyHeight", "StreamingEnabled", "RespawnTime", "MaxPlayers", "CharacterAutoLoads")
+            c("Game", "Gravity", "FallenPartsDestroyHeight", "StreamingEnabled", "StreamingMinRadius", "StreamingTargetRadius", "StreamOutBehavior", "ModelStreamingBehavior", "StreamingIntegrityMode", "PredictiveStreamingMode", "RespawnTime", "MaxPlayers", "CharacterAutoLoads")
             c("Teams", "TeamColor", "AutoAssignable", "Neutral", "AllowTeamChangeOnTouch", "Duration")
             c("Layout", "Padding", "FillDirection", "HorizontalAlignment", "VerticalAlignment", "SortOrder", "CellSize", "CellPadding",
                 "PaddingTop", "PaddingBottom", "PaddingLeft", "PaddingRight", "AspectRatio", "AspectType", "DominantAxis", "MinSize", "MaxSize", "Wraps")
@@ -281,7 +281,7 @@ class PropertiesPanel(ctx: Context, private val studio: Studio) : LinearLayout(c
                         studio.setProp(inst, key, newValue)
                     } else if (inst.props.containsKey(prop)) studio.setProp(inst, prop, newValue)
                     else -> if (inst.props.containsKey(prop) || inst === studio.selection.first() || inst.isA("BasePart")) {
-                        studio.setProp(inst, prop, newValue)
+                        studio.setProp(inst, prop, com.leaf.lemonade.model.ThumbContent.forProperty(inst, prop, newValue))
                         if (r.type == PropType.COLOR3U8 && newValue is Color3) inst.propTypes.putIfAbsent(prop, PropType.COLOR3U8)
                         if (r.type == PropType.ENUM && newValue is EnumValue) inst.propTypes.putIfAbsent(prop, PropType.ENUM)
                         if ((prop == "Color3uint8" || prop == "Color") && inst.props.containsKey("BrickColor") && newValue is Color3) studio.setProp(inst, "BrickColor", BrickColorV(BrickColors.closest(newValue)))

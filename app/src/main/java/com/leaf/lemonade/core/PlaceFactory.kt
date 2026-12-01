@@ -35,6 +35,7 @@ object PlaceFactory {
         cam.attachRaw(ws)
         ws.set("CurrentCamera", cam, false)
         ensureTerrain(ws)
+        ws.set("StreamingEnabled", true, false)
         val sp = dm.findService("StarterPlayer")!!
         InstanceFactory.create("StarterPlayerScripts").also { it.attachRaw(sp) }
         InstanceFactory.create("StarterCharacterScripts").also { it.attachRaw(sp) }

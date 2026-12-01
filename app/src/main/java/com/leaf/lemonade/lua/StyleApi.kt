@@ -170,7 +170,7 @@ object PropertyApi {
         } catch (_: LuaError) { LuaValue.FALSE }
     }
 
-    fun reset(rt: LuaRuntime, inst: Instance, a: Varargs): LuaValue {
+    fun reset(rt: LuaRuntime, inst: Instance, a: Varargs): Varargs {
         val (name, readOnly) = check(rt, inst, "ResetPropertyToDefault", a)
         if (readOnly) throw LuaError("Invalid argument to ResetPropertyToDefault(): ${inst.className}.$name is read-only")
         if (name == "Parent") { inst.setParent(null); return LuaValue.NONE }
@@ -204,7 +204,7 @@ object LogApi {
         }
     }
 
-    fun call(rt: LuaRuntime, name: String): LuaValue? = when (name) {
+    fun call(rt: LuaRuntime, name: String): Varargs? = when (name) {
         "GetLogHistory" -> {
             val out = LuaTable()
             for (e in com.leaf.lemonade.core.OutputLog.snapshot()) {

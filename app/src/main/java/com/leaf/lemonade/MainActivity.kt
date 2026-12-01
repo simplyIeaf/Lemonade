@@ -330,15 +330,48 @@ class MainActivity : AppCompatActivity(), MainActions, Studio.Listener, StartScr
         rootFrame.addView(root, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         setContentView(rootFrame)
         ViewCompat.setOnApplyWindowInsetsListener(rootFrame) { v, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
+            val bars = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
             v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            imeHeight = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            v.post { updateKeyboardPan() }
             insets
         }
+        rootFrame.viewTreeObserver.addOnGlobalFocusChangeListener { _, _ -> rootFrame.post { updateKeyboardPan() } }
+        rootFrame.viewTreeObserver.addOnGlobalLayoutListener { if (imeHeight > 0) updateKeyboardPan() }
         buildTabs()
         buildRibbon()
         updateTitle()
         updateHideButton()
         if (studio.isPlaying) onPlayStateChanged()
+    }
+
+    private var imeHeight = 0
+
+    private fun updateKeyboardPan() {
+        val frame = rootFrame
+        val focus = currentFocus
+        if (imeHeight <= 0 || focus == null) {
+            if (frame.translationY != 0f) frame.translationY = 0f
+            return
+        }
+        val loc = IntArray(2)
+        focus.getLocationInWindow(loc)
+        val current = frame.translationY
+        var bottom = loc[1] - current + focus.height
+        if (focus is android.widget.TextView) {
+            val layout = focus.layout
+            if (layout != null && focus.isFocused) {
+                val line = layout.getLineForOffset(focus.selectionEnd.coerceAtLeast(0))
+                val caret = loc[1] - current + focus.totalPaddingTop + layout.getLineBottom(line) - focus.scrollY
+                if (caret < bottom) bottom = caret
+            }
+        }
+        val screen = frame.rootView.height
+        val visible = screen - imeHeight
+        val need = bottom + dp(16f) - visible
+        val shift = need.toInt().coerceIn(0, imeHeight)
+        val target = -shift.toFloat()
+        if (frame.translationY != target) frame.translationY = target
     }
 
     private fun dp(v: Float) = Ui.dp(this, v)

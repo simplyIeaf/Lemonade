@@ -396,7 +396,7 @@ class ToolboxPanel(ctx: Context, private val studio: Studio, private val actions
             }
             val dcl = InstanceFactory.create("Decal")
             dcl.name = item.name.take(40).ifBlank { "Decal" }
-            dcl.set("Texture", "rbxassetid://${item.id}")
+            dcl.set("Texture", com.leaf.lemonade.model.ThumbContent.of(item.id.toLong()))
             dcl.set("Face", EnumValue(5))
             studio.undo.begin("Insert decal")
             studio.reparent(dcl, parent)

@@ -130,6 +130,9 @@ object RobloxServices {
                 LuaValue.NONE
             }
             "LoadCharacter" -> { play?.respawn(); LuaValue.NONE }
+            "AddReplicationFocus" -> { (a2.udOrNull<Instance>() ?: (a2.touserdata() as? Instance))?.let { play?.streaming?.addFocus(it) }; LuaValue.NONE }
+            "RemoveReplicationFocus" -> { (a2.udOrNull<Instance>() ?: (a2.touserdata() as? Instance))?.let { play?.streaming?.removeFocus(it) }; LuaValue.NONE }
+            "RequestStreamAroundAsync" -> { a2.udOrNull<Vector3>()?.let { play?.streaming?.streamAround(it.x, it.y, it.z, if (a.arg(3).isnumber()) a.arg(3).todouble() else 5.0) }; LuaValue.NONE }
             "GetMouse" -> play?.mouseValue() ?: LuaValue.NIL
             "IsInGroup", "IsFriendsWith", "HasAppearanceLoaded" -> LuaValue.valueOf(name == "HasAppearanceLoaded")
             "GetRankInGroup" -> LuaValue.valueOf(0)

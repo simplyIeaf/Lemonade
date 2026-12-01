@@ -519,6 +519,7 @@ object InstanceFactory {
                 if (cls != "ModuleScript") i.set("Disabled", false, false)
             }
             cls == "Model" -> {
+                i.set("ModelStreamingMode", EnumValue(0), false)
                 i.set("WorldPivotData", OptionalCFrame(null), false)
                 i.set("PrimaryPart", null, false)
             }
@@ -560,7 +561,12 @@ object InstanceFactory {
                 i.set("ClockTime", 14f, false); i.set("Brightness", 2f, false)
                 i.set("Ambient", Color3.fromRGB(70, 70, 70), false); i.set("OutdoorAmbient", Color3.fromRGB(128, 128, 128), false)
             }
-            cls == "Workspace" -> { i.set("Gravity", 196.2f, false); i.set("FallenPartsDestroyHeight", -500f, false) }
+            cls == "Workspace" -> {
+                i.set("Gravity", 196.2f, false); i.set("FallenPartsDestroyHeight", -500f, false)
+                i.set("StreamingEnabled", false, false); i.set("StreamingMinRadius", 64f, false); i.set("StreamingTargetRadius", 1024f, false)
+                i.set("StreamOutBehavior", EnumValue(0), false); i.set("ModelStreamingBehavior", EnumValue(0), false)
+                i.set("StreamingIntegrityMode", EnumValue(0), false); i.set("PredictiveStreamingMode", EnumValue(0), false)
+            }
             cls == "Players" -> { i.set("MaxPlayers", 12, false); i.set("RespawnTime", 5f, false) }
             cls == "ProximityPrompt" -> { i.set("ActionText", "Interact", false); i.set("ObjectText", "", false); i.set("MaxActivationDistance", 10f, false); i.set("HoldDuration", 0f, false) }
             cls == "ParticleEmitter" -> { i.set("Rate", 20f, false); i.set("Enabled", true, false) }

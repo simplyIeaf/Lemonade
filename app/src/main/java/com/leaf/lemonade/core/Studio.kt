@@ -122,6 +122,11 @@ class Studio(val app: Context) {
 
     @Volatile private var partsDirty = true
     private val partsCache = ArrayList<Instance>()
+    private val allPartsCache = ArrayList<Instance>()
+
+    fun invalidateParts() { partsDirty = true }
+
+    fun allRenderParts(): List<Instance> { renderParts(); return if (play?.streaming?.active == true) allPartsCache else partsCache }
     private var treePosted = false
     private var propsPosted = false
 
@@ -229,6 +234,7 @@ class Studio(val app: Context) {
             partsDirty = false
             renderListVersion++
             partsCache.clear()
+            allPartsCache.clear()
             decalsCache.clear()
             constraintsCache.clear()
             surfaceGuisCache.clear()
@@ -238,7 +244,7 @@ class Studio(val app: Context) {
             lightsCache.clear()
             val ws = model.findService("Workspace")
             ws?.descendants()?.forEach {
-                if (it.isA("BasePart")) { if (it.className != "Terrain" && !insideOperation(it)) partsCache.add(it) }
+                if (it.isA("BasePart")) { if (it.className != "Terrain" && !insideOperation(it)) { partsCache.add(it); allPartsCache.add(it) } }
                 else if ((it.className == "Decal" || it.className == "Texture") && it.parent?.isA("BasePart") == true) decalsCache.add(it)
                 else if (it.className == "SurfaceGui") surfaceGuisCache.add(it)
                 else if (it.className == "Shirt" || it.className == "Pants" || it.className == "ShirtGraphic") clothingCache.add(it)
@@ -262,6 +268,14 @@ class Studio(val app: Context) {
             // Plugin adornments (selection boxes and highlights a plugin puts in CoreGui).
             model.findService("CoreGui")?.descendants()?.forEach {
                 if (it.className in ADORNMENTS) adornCache.add(it)
+            }
+            val st = play?.streaming
+            if (st != null && st.active) {
+                partsCache.removeAll { !st.isLoaded(it) }
+                decalsCache.removeAll { !st.isLoaded(it) }
+                lightsCache.removeAll { !st.isLoaded(it) }
+                surfaceGuisCache.removeAll { !st.isLoaded(it) }
+                adornCache.removeAll { !st.isLoaded(it) }
             }
         }
         return partsCache
