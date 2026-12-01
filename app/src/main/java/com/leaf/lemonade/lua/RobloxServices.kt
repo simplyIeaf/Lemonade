@@ -314,7 +314,15 @@ object RobloxServices {
             "FindPathAsync" -> pathObject(rt).also { p -> p.get("ComputeAsync").invoke(LuaValue.varargsOf(arrayOf(p, a2, a.arg(3)))) }
             // ------------------------------------------------ misc stubs
             "Teleport", "TeleportAsync", "TeleportToPlaceInstance" -> { OutputLog.warn("Teleporting is not supported in Studio"); LuaValue.NONE }
-            "LoadAsset" -> throw LuaError("InsertService:LoadAsset is not available offline")
+            "LoadAsset", "LoadAssetVersion" -> {
+                val id = a.arg(2).tolong()
+                loadAssetThen(rt, id) { roots ->
+                    val m = InstanceFactory.create("Model")
+                    m.name = "Model"
+                    for (r in roots) r.setParent(m)
+                    rt.wrap(m)
+                }
+            }
             "GetTeams" -> LuaTable().also { t -> inst.children.filter { it.className == "Team" }.forEach { t.insert(0, rt.wrap(it)) } }
             "GetPlayers" -> LuaTable()
             "Activate", "Deactivate" -> if (inst.className == "Plugin") LuaValue.NONE else { rt.fire(inst, if (name == "Activate") "Activated" else "Deactivated"); LuaValue.NONE }
@@ -342,6 +350,43 @@ object RobloxServices {
             "CreatePluginAction", "CreatePluginMenu", "CreateButton", "SetActive", "SelectRibbonTool", "GetSelectedRibbonTool", "PromptImportFile" ->
                 PluginApi.call(rt, inst, name, a)
             else -> LuaValue.NONE
+        }
+    }
+
+    private val assetModules = java.util.WeakHashMap<LuaRuntime, HashMap<Long, Instance>>()
+
+    fun loadAssetThen(rt: LuaRuntime, id: Long, finish: (List<Instance>) -> Varargs): Nothing {
+        val co: LuaThread = rt.currentCoroutine() ?: throw LuaError("Asset $id can only be loaded from a yieldable thread")
+        val roots = ArrayList<Instance>()
+        val failure = arrayOfNulls<String>(1)
+        Thread {
+            try {
+                val doc = com.leaf.lemonade.format.RbxFile.read(com.leaf.lemonade.net.AssetFetcher.load(id))
+                roots.addAll(doc.roots)
+                if (roots.isEmpty()) failure[0] = "Asset $id has no content"
+            } catch (e: Exception) {
+                failure[0] = com.leaf.lemonade.net.AssetFetcher.lastError(id) ?: (e.message ?: e.toString())
+            }
+            rt.mainQueue.add { rt.resume(co, LuaValue.NONE) }
+        }.start()
+        yieldThen { _ ->
+            failure[0]?.let { throw LuaError("Failed to load asset $id: $it") }
+            finish(roots)
+        }
+    }
+
+    fun requireAsset(rt: LuaRuntime, id: Long): LuaValue {
+        val cached = synchronized(assetModules) { assetModules[rt]?.get(id) }
+        if (cached != null) return rt.require(cached)
+        loadAssetThen(rt, id) { roots ->
+            val all = roots.flatMap { listOf(it) + it.descendants() }
+            val mod = roots.firstOrNull { it.className == "ModuleScript" }
+                ?: all.firstOrNull { it.className == "ModuleScript" && it.name == "MainModule" }
+                ?: all.firstOrNull { it.className == "ModuleScript" }
+                ?: throw LuaError("Failed to load module because asset $id does not contain a ModuleScript")
+            mod.setParent(null)
+            synchronized(assetModules) { assetModules.getOrPut(rt) { HashMap() }[id] = mod }
+            rt.require(mod)
         }
     }
 

@@ -136,5 +136,38 @@ object DumpApi {
         return defaultFor(t)
     }
 
-    fun propertyDefault(p: JSONObject): LuaValue = defaultFor(p.optJSONObject("ValueType"))
+    private fun parseDefault(p: JSONObject): LuaValue? {
+        val raw = p.opt("Default") as? String ?: return null
+        val type = p.optJSONObject("ValueType") ?: return null
+        val name = type.optString("Name")
+        return when (type.optString("Category")) {
+            "Primitive" -> when (name) {
+                "bool" -> when (raw) { "true" -> LuaValue.TRUE; "false" -> LuaValue.FALSE; else -> null }
+                "int", "int64", "float", "double" -> raw.toDoubleOrNull()?.let { LuaValue.valueOf(it) }
+                "string" -> LuaValue.valueOf(raw)
+                else -> null
+            }
+            "Enum" -> {
+                val t = Enums.types[name] ?: return null
+                val tail = raw.substringAfterLast('.')
+                val item = if (t.containsKey(tail)) tail else tail.toIntOrNull()?.let { n -> t.entries.firstOrNull { it.value == n }?.key }
+                item?.let { LuaTypes.enumItem(name, it) }
+            }
+            "DataType" -> {
+                val nums = raw.split(',').map { it.trim().toFloatOrNull() ?: return null }
+                when (name) {
+                    "Vector3" -> if (nums.size == 3) LuaTypes.wrap(Vector3(nums[0], nums[1], nums[2])) else null
+                    "Vector2" -> if (nums.size == 2) LuaTypes.wrap(Vector2(nums[0], nums[1])) else null
+                    "Color3" -> if (nums.size == 3) {
+                        val scale = if (nums.any { it > 1f }) 255f else 1f
+                        LuaTypes.wrap(Color3(nums[0] / scale, nums[1] / scale, nums[2] / scale))
+                    } else null
+                    else -> null
+                }
+            }
+            else -> null
+        }
+    }
+
+    fun propertyDefault(p: JSONObject): LuaValue = parseDefault(p) ?: defaultFor(p.optJSONObject("ValueType"))
 }

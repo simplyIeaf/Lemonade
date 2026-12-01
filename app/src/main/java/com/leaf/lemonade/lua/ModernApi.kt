@@ -4,6 +4,7 @@ import com.leaf.lemonade.luau.LuaError
 import com.leaf.lemonade.luau.LuaTable
 import com.leaf.lemonade.luau.LuaValue
 import com.leaf.lemonade.luau.Varargs
+import com.leaf.lemonade.luau.yieldThen
 import com.leaf.lemonade.model.CFrame
 import com.leaf.lemonade.model.Enums
 import com.leaf.lemonade.model.Instance
@@ -92,8 +93,33 @@ object ModernApi {
         return page
     }
 
-    private fun newModel(rt: LuaRuntime, name: String): Instance {
-        return com.leaf.lemonade.engine.PlaySession.buildR6Rig(name)
+    private fun newModel(name: String, r15: Boolean): Instance =
+        if (r15) com.leaf.lemonade.engine.Avatar.buildR15(name, com.leaf.lemonade.engine.Avatar.Spec(com.leaf.lemonade.engine.Avatar.CLASSIC_COLORS, null, null, null, null, emptyList(), "Default", r15 = true))
+        else com.leaf.lemonade.engine.PlaySession.buildR6Rig(name)
+
+    private class UserInfo(val name: String, val r15: Boolean)
+
+    private fun userInfo(uid: Long): UserInfo {
+        var name = "Player"
+        var r15 = false
+        val (c1, b1) = com.leaf.lemonade.net.Http.request("https://users.roblox.com/v1/users/$uid")
+        if (c1 in 200..299) name = JSONObject(String(b1)).optString("name", name)
+        val (c2, b2) = com.leaf.lemonade.net.Http.request("https://avatar.roblox.com/v1/users/$uid/avatar")
+        if (c2 in 200..299) r15 = JSONObject(String(b2)).optString("playerAvatarType") == "R15"
+        return UserInfo(name, r15)
+    }
+
+    private fun <T> asyncThen(rt: LuaRuntime, work: () -> T, finish: (T?) -> Varargs): Varargs {
+        val co = rt.currentCoroutine() ?: return finish(try { work() } catch (_: Exception) { null })
+        val box = arrayOfNulls<Any>(1)
+        Thread {
+            box[0] = try { work() } catch (_: Exception) { null }
+            rt.mainQueue.add { rt.resume(co, LuaValue.NONE) }
+        }.start()
+        yieldThen { _ ->
+            @Suppress("UNCHECKED_CAST")
+            finish(box[0] as T?)
+        }
     }
 
     private fun jsonRows(o: JSONObject?, key: String): List<JSONObject> {
@@ -348,8 +374,14 @@ object ModernApi {
             }
             "UnbanAsync" -> return LuaValue.NONE
             "GetBanHistoryAsync" -> return pagesOf(emptyList())
-            "CreateHumanoidModelFromUserIdAsync" -> return rt.wrap(newModel(rt, a2.tojstring()))
-            "CreateHumanoidModelFromDescriptionAsync" -> return rt.wrap(newModel(rt, "Rig"))
+            "CreateHumanoidModelFromUserIdAsync" -> {
+                val uid = a2.tolong()
+                return asyncThen(rt, { userInfo(uid) }) { i -> rt.wrap(newModel(i?.name ?: "Player", i?.r15 ?: false)) }
+            }
+            "CreateHumanoidModelFromDescriptionAsync" -> {
+                val r15 = ((a.arg(3).touserdata() as? EnumItemV)?.name ?: "R15") == "R15"
+                return rt.wrap(newModel("Rig", r15))
+            }
             "GetCharacterAppearanceAsync" -> return rt.wrap(com.leaf.lemonade.model.InstanceFactory.create("Model").also { it.name = "Appearance" })
             "GetHumanoidDescriptionFromOutfitIdAsync" -> return rt.wrap(com.leaf.lemonade.model.InstanceFactory.create("HumanoidDescription"))
             "GetProfileConfigurationFromUserIdAsync" -> return LuaTable()

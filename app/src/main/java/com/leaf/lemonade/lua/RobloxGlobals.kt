@@ -11,6 +11,8 @@ import com.leaf.lemonade.luau.yieldNow
 import com.leaf.lemonade.luau.yieldThen
 import kotlin.math.floor
 
+class NewProxy
+
 object RobloxGlobals {
     /**
      * Luau's require-by-string for Roblox instances: "./X" is a sibling of the calling script
@@ -80,8 +82,8 @@ object RobloxGlobals {
             fnv { a ->
                 val env = a.arg(1)
                 val m = a.arg(2)
+                if (m.isnumber()) return@fnv RobloxServices.requireAsset(rt, m.tolong())
                 val inst = m.udOrNull<Instance>() ?: when {
-                    m.isnumber() -> throw LuaError("require(assetId) is not supported offline")
                     m.isstring() -> {
                         val caller = if (env.istable()) env.get("script").udOrNull<Instance>() else null
                         resolveRequirePath(caller ?: throw LuaError("require(\"${m.tojstring()}\") needs to be called from a script"), m.tojstring())
@@ -98,7 +100,19 @@ object RobloxGlobals {
                 x.toboolean() -> LuaTable()
                 else -> null
             }
-            com.leaf.lemonade.luau.LuaUserdata(Any(), mt)
+            com.leaf.lemonade.luau.LuaUserdata(NewProxy(), mt)
+        })
+        val originalGetMetatable = g.get("getmetatable")
+        g.set("getmetatable", fnv { a ->
+            val x = a.arg1()
+            if (x.isuserdata() && x.touserdata() is NewProxy) {
+                val mt = x.getmetatable()
+                if (mt != null && mt.istable()) {
+                    val locked = mt.get("__metatable")
+                    return@fnv if (locked.isnil()) mt else locked
+                }
+            }
+            originalGetMetatable.invoke(a)
         })
         g.set("loadstring", rt.vm.load("local f = ...\nreturn function(src, name)\n\tlocal ok, env = pcall(getfenv, 2)\n\treturn f(ok and env or nil, src, name)\nend", "loadstring", null).call(
             fnv { a ->

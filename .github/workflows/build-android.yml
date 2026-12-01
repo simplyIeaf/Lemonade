@@ -148,10 +148,10 @@ jobs:
 
       - name: Update API dump
         run: |
-          curl -fsSL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/API-Dump.json" https://raw.githubusercontent.com/MaximumADHD/Roblox-Client-Tracker/roblox/API-Dump.json
-          python3 -c "import json,sys; d=json.load(open(sys.argv[1], encoding='utf-8')); assert len(d['Classes']) > 500 and len(d['Enums']) > 100" "$RUNNER_TEMP/API-Dump.json"
+          curl -fsSL --retry 3 --retry-delay 5 -o "$RUNNER_TEMP/Full-API-Dump.json" https://raw.githubusercontent.com/MaximumADHD/Roblox-Client-Tracker/roblox/Full-API-Dump.json
+          python3 -c "import json,sys; d=json.load(open(sys.argv[1], encoding='utf-8')); assert len(d['Classes']) > 500 and len(d['Enums']) > 100" "$RUNNER_TEMP/Full-API-Dump.json"
 
-          cp "$RUNNER_TEMP/API-Dump.json" app/src/main/assets/api-dump.json
+          python3 tools/compact_api_dump.py "$RUNNER_TEMP/Full-API-Dump.json" app/src/main/assets/api-dump.json
           python3 tools/gen_api_kotlin.py app/src/main/assets/api-dump.json app/src/main/java/com/leaf/lemonade/model
 
           git config user.name "github-actions[bot]"

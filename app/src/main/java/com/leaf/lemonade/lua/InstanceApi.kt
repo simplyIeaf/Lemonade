@@ -88,7 +88,7 @@ class InstanceApi(val rt: LuaRuntime) {
         "PathfindingService" to setOf("CreatePath", "FindPathAsync"),
         "BadgeService" to setOf("AwardBadge", "UserHasBadgeAsync", "GetBadgeInfoAsync"),
         "TeleportService" to setOf("Teleport", "TeleportAsync", "TeleportToPlaceInstance"),
-        "InsertService" to setOf("LoadAsset"),
+        "InsertService" to setOf("LoadAsset", "LoadAssetVersion"),
         "Teams" to setOf("GetTeams"),
         "Team" to setOf("GetPlayers"),
         "PhysicsService" to setOf("RegisterCollisionGroup", "CollisionGroupSetCollidable", "SetPartCollisionGroup", "CreateCollisionGroup", "CollisionGroupsAreCollidable", "GetRegisteredCollisionGroups"),
