@@ -93,13 +93,7 @@ object ModernApi {
     }
 
     private fun newModel(rt: LuaRuntime, name: String): Instance {
-        val built = rt.play?.buildR6Rig(name)
-        if (built != null) return built
-        val m = com.leaf.lemonade.model.InstanceFactory.create("Model"); m.name = name
-        val hrp = com.leaf.lemonade.model.InstanceFactory.create("Part"); hrp.name = "HumanoidRootPart"; hrp.attachRaw(m)
-        val hum = com.leaf.lemonade.model.InstanceFactory.create("Humanoid"); hum.name = "Humanoid"; hum.attachRaw(m)
-        m.set("PrimaryPart", hrp, false)
-        return m
+        return com.leaf.lemonade.engine.PlaySession.buildR6Rig(name)
     }
 
     private fun jsonRows(o: JSONObject?, key: String): List<JSONObject> {
