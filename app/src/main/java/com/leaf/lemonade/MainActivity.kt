@@ -1195,6 +1195,13 @@ class MainActivity : AppCompatActivity(), MainActions, Studio.Listener, StartScr
         if (currentFocus is EditText) return super.dispatchKeyEvent(event)
         val code = event.keyCode
         val play = studio.isPlaying
+        if (play && !event.isCtrlPressed && (event.action == KeyEvent.ACTION_UP || event.repeatCount == 0)) {
+            val rn = com.leaf.lemonade.engine.KeyMap.robloxName(code)
+            if (rn != null && event.action != KeyEvent.ACTION_MULTIPLE) {
+                val sunk = synchronized(studio.lock) { studio.play?.keyInput(rn, event.action == KeyEvent.ACTION_DOWN) ?: false }
+                if (sunk) { if (event.action == KeyEvent.ACTION_DOWN) keysDown.add(code) else keysDown.remove(code); return true }
+            }
+        }
         if (event.action == KeyEvent.ACTION_DOWN) {
             keysDown.add(code)
             if (event.isCtrlPressed) {

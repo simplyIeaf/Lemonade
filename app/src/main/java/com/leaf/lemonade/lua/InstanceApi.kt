@@ -473,7 +473,10 @@ class InstanceApi(val rt: LuaRuntime) {
         }
         if (inst.className == "LogService" && key == "MessageOut") { LogApi.hook(rt, inst); return signal(inst, key) }
         DumpApi.method(rt, inst.className, key)?.let { m ->
-            return methodCache.getOrPut("dump:" + inst.className + ":" + key) { fnv { DumpApi.methodResult(m) } }
+            return methodCache.getOrPut("dump:" + inst.className + ":" + key) {
+                val cls = inst.className
+                fnv { DumpApi.gap("stub-call", cls, key); DumpApi.warnStubOnce(cls, key); DumpApi.methodResult(m) }
+            }
         }
         if (key in events || DumpApi.hasEvent(rt, inst.className, key)) {
             // Our event list isn't per class, so a child with the same name (Roact's
@@ -489,8 +492,9 @@ class InstanceApi(val rt: LuaRuntime) {
         // "is this a text object?").
         MEMBER_OWNERS[key]?.let { owners -> if (owners.none { inst.isA(it) }) throw LuaError("$key is not a valid member of ${inst.className} \"${inst.fullName()}\"") }
         if (inst.className in ExtraServices.noop) return methodCache.getOrPut("__noop") { fnv { LuaValue.NONE } }
+        DumpApi.stubbedValue(inst, key)?.let { return it }
         ServiceDefaults.get(inst.className, key)?.let { return it }
-        DumpApi.property(rt, inst.className, key)?.let { return DumpApi.propertyDefault(it) }
+        DumpApi.property(rt, inst.className, key)?.let { DumpApi.gap("stub", inst.className, key); return DumpApi.propertyDefault(it) }
         if (DumpApi.classes(rt).containsKey(inst.className)) throw LuaError("$key is not a valid member of ${inst.className} \"${inst.fullName()}\"")
         if (warnedMissing.add(inst.className + "." + key)) OutputLog.warn("$key is not a known member of ${inst.className} (treated as nil)")
         return LuaValue.NIL
@@ -515,6 +519,15 @@ class InstanceApi(val rt: LuaRuntime) {
         }
         if (!inst.props.containsKey(key) && !hasK(inst, key) && DumpApi.classes(rt).containsKey(inst.className) && DumpApi.property(rt, inst.className, key) == null) {
             throw LuaError("$key is not a valid member of ${inst.className} \"${inst.fullName()}\"")
+        }
+        if (!inst.props.containsKey(key) && !hasK(inst, key)) DumpApi.property(rt, inst.className, key)?.let { p ->
+            if (DumpApi.isReadOnly(p)) throw LuaError("Unable to assign property $key. Property is read only")
+            DumpApi.gap("stub-write", inst.className, key)
+            if (DumpApi.storeStub(inst, key, v)) {
+                rt.fire(inst, "Changed", LuaValue.valueOf(key))
+                rt.fire(inst, "Changed:$key")
+            }
+            return
         }
         val type = typeHint(inst, key)
         val kv = try {
@@ -892,8 +905,7 @@ class InstanceApi(val rt: LuaRuntime) {
                 else {
                     dm.findService(n)?.let { return rt.wrap(it) }
                     if (!ClassDb.isServiceName(n)) {
-                        if (!DumpApi.classes(rt).containsKey(n)) throw LuaError("'$n' is not a valid Service name")
-                        return LuaValue.NIL
+                        throw LuaError("'$n' is not a valid Service name")
                     }
                     rt.wrap(dm.getService(n).also { if (n !in ClassDb.serviceNames) it.archivable = false })
                 }

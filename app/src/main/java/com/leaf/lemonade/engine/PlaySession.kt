@@ -87,6 +87,8 @@ class PlaySession(val studio: Studio, val dm: DataModel) : TreeListener {
     @Volatile var lastTouchDp: Vector2? = null
     class ActionButton(val name: String, val fn: LuaValue, var title: String)
     val actions = LinkedHashMap<String, ActionButton>()
+    val contextActions by lazy { com.leaf.lemonade.lua.ContextActions(rt) }
+    val keysDown = LinkedHashSet<String>()
     @Volatile var activePrompt: Instance? = null
     private var prompts = ArrayList<Instance>()
     var equipped: Instance? = null
@@ -2511,12 +2513,29 @@ class PlaySession(val studio: Studio, val dm: DataModel) : TreeListener {
 
     // ------------------------------------------------------------------ context actions
 
-    fun bindAction(name: String, fn: LuaValue, touchButton: Boolean) {
-        if (touchButton) actions[name] = ActionButton(name, fn, name)
+    fun bindAction(b: com.leaf.lemonade.lua.ContextActions.Binding) {
+        if (b.touchButton) actions[b.name] = ActionButton(b.name, b.fn, b.title.ifEmpty { b.name }) else actions.remove(b.name)
     }
     fun unbindAction(name: String) { actions.remove(name) }
     fun unbindAll() { actions.clear() }
     fun setActionTitle(name: String, title: String) { actions[name]?.title = title }
+
+    private fun keyInputObject(keyName: String, down: Boolean): LuaTable = LuaTable().apply {
+        set("UserInputType", LuaTypes.enumItem("UserInputType", "Keyboard") ?: LuaValue.NIL)
+        set("UserInputState", LuaTypes.enumItem("UserInputState", if (down) "Begin" else "End") ?: LuaValue.NIL)
+        set("KeyCode", LuaTypes.enumItem("KeyCode", keyName) ?: LuaValue.NIL)
+        set("Position", LuaTypes.wrap(Vector3.ZERO))
+        set("Delta", LuaTypes.wrap(Vector3.ZERO))
+    }
+
+    fun keyInput(keyName: String, down: Boolean): Boolean {
+        if (down && !keysDown.add(keyName)) return false
+        if (!down && !keysDown.remove(keyName)) return false
+        val input = keyInputObject(keyName, down)
+        val sunk = contextActions.dispatch(input)
+        rt.fire(uisService, if (down) "InputBegan" else "InputEnded", input, LuaValue.valueOf(sunk))
+        return sunk
+    }
 
     fun pressAction(name: String, begin: Boolean) {
         val a = actions[name] ?: return

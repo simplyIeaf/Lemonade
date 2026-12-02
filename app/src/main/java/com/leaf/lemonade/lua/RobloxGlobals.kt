@@ -160,6 +160,8 @@ object RobloxGlobals {
             rt.resume(co, a.subargs(2))
             co
         })
+        task.set("synchronize", fnv { LuaValue.NONE })
+        task.set("desynchronize", fnv { LuaValue.NONE })
         task.set("defer", fnv { a ->
             val f = a.arg(1)
             val co = if (f.isthread()) f as LuaThread else rt.newThread(f.checkfunction())

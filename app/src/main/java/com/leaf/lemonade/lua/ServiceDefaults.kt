@@ -1,10 +1,37 @@
 package com.leaf.lemonade.lua
 
 import com.leaf.lemonade.luau.LuaValue
+import com.leaf.lemonade.model.Vector2
 
 object ServiceDefaults {
     private fun n(v: Double): () -> LuaValue = { LuaValue.valueOf(v) }
     private fun b(v: Boolean): () -> LuaValue = { LuaValue.valueOf(v) }
+
+    private fun s(v: String): () -> LuaValue = { LuaValue.valueOf(v) }
+    private fun e(type: String, name: String): () -> LuaValue = { LuaTypes.enumItem(type, name) ?: LuaValue.NIL }
+    private fun v2(x: Float, y: Float): () -> LuaValue = { LuaTypes.wrap(Vector2(x, y)) }
+
+    private val userGameSettings: Map<String, () -> LuaValue> = mapOf(
+        "MouseSensitivity" to n(0.52), "MouseSensitivityFirstPerson" to v2(1f, 1f), "MouseSensitivityThirdPerson" to v2(1f, 1f),
+        "ComputerCameraMovementMode" to e("ComputerCameraMovementMode", "Default"), "ComputerMovementMode" to e("ComputerMovementMode", "Default"),
+        "TouchCameraMovementMode" to e("TouchCameraMovementMode", "Default"), "TouchMovementMode" to e("TouchMovementMode", "Default"),
+        "ControlMode" to e("ControlMode", "MouseLockSwitch"), "RotationType" to e("RotationType", "MovementRelative"),
+        "SavedQualityLevel" to e("SavedQualitySetting", "QualityLevel10"), "GraphicsQualityLevel" to n(0.0), "QualityResetLevel" to n(0.0),
+        "FramerateCap" to n(0.0), "MasterVolume" to n(1.0), "MasterVolumeStudio" to n(1.0), "PartyVoiceVolume" to n(1.0), "VoiceChatVolume" to n(1.0),
+        "Fullscreen" to b(false), "GamepadCameraSensitivity" to n(0.2), "CameraYInverted" to b(false), "IsUsingCameraYInverted" to b(false),
+        "IsUsingGamepadCameraSensitivity" to b(false), "VREnabled" to b(false), "VRSmoothRotationEnabled" to b(false),
+        "VRThirdPersonFollowCamEnabled" to b(false), "VRRotationIntensity" to n(1.0), "VignetteEnabled" to b(true), "HasEverUsedVR" to b(false),
+        "ChatVisible" to b(true), "PlayerListVisible" to b(true), "PerformanceStatsVisible" to b(false), "BadgeVisible" to b(true),
+        "AllTutorialsDisabled" to b(false), "ChatTranslationEnabled" to b(true), "ChatTranslationFTUXShown" to b(false),
+        "ChatTranslationToggleEnabled" to b(true), "ChatTranslationLocale" to s("en-us"), "DefaultCameraID" to s(""), "HapticStrength" to n(0.0),
+        "MaxQualityEnabled" to b(false), "MicroProfilerWebServerEnabled" to b(false), "MicroProfilerWebServerIP" to s(""),
+        "MicroProfilerWebServerPort" to n(0.0), "OnScreenProfilerEnabled" to b(false), "OnboardingsCompleted" to s(""), "PlayerHeight" to n(5.0),
+        "PlayerNamesEnabled" to b(true), "PreferredTextSize" to e("PreferredTextSize", "Medium"), "StudioPreferredTextSize" to e("PreferredTextSize", "Medium"),
+        "PreferredTransparency" to n(1.0), "ReadAloud" to b(false), "ReducedMotion" to b(false), "StartMaximized" to b(false),
+        "StartScreenPosition" to v2(0f, 0f), "StartScreenSize" to v2(1280f, 720f), "UIScaleMultiplierHundredths" to n(100.0),
+        "UiNavigationKeyBindEnabled" to b(true), "UsedCoreGuiIsVisibleToggle" to b(false), "UsedCustomGuiIsVisibleToggle" to b(false),
+        "UsedHideHudShortcut" to b(false),
+    )
 
     private val table: Map<String, Map<String, () -> LuaValue>> = mapOf(
         "Workspace" to mapOf(
@@ -30,6 +57,7 @@ object ServiceDefaults {
         "TextChatService" to mapOf("CreateDefaultCommands" to b(true), "CreateDefaultTextChannels" to b(true), "ChatTranslationEnabled" to b(false)),
         "MaterialService" to mapOf("Use2022Materials" to b(false)),
         "StarterGui" to mapOf("ShowDevelopmentGui" to b(true)),
+        "UserGameSettings" to userGameSettings,
     )
 
     fun get(cls: String, prop: String): LuaValue? = table[cls]?.get(prop)?.invoke()

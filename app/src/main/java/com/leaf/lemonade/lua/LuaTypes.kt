@@ -121,6 +121,14 @@ object LuaTypes {
                 }
             })
             set(LuaValue.UNM, fn1 { a -> wrap(-a.ud<Vector3>("Vector3")) })
+            set(LuaValue.valueOf("__idiv"), fn2 { a, b ->
+                val p = a.udOrNull<Vector3>(); val q = b.udOrNull<Vector3>()
+                when {
+                    p != null && q != null -> wrap(Vector3(floor(p.x / q.x), floor(p.y / q.y), floor(p.z / q.z)))
+                    p != null -> wrap(Vector3(floor(p.x / b.num()), floor(p.y / b.num()), floor(p.z / b.num())))
+                    else -> wrap(Vector3(floor(a.num() / q!!.x), floor(a.num() / q.y), floor(a.num() / q.z)))
+                }
+            })
         }
 
         meta(Vector2::class.java, "Vector2", { o, k ->
@@ -131,6 +139,20 @@ object LuaTypes {
                 "Unit", "unit" -> wrap(v.unit)
                 "Dot" -> method { a -> n(a.arg(1).ud<Vector2>("Vector2").dot(a.arg(2).ud("Vector2"))) }
                 "Lerp" -> method { a -> wrap(a.arg(1).ud<Vector2>("Vector2").lerp(a.arg(2).ud("Vector2"), a.arg(3).num())) }
+                "Cross" -> method { a -> val p = a.arg(1).ud<Vector2>("Vector2"); val q = a.arg(2).ud<Vector2>("Vector2"); n(p.x * q.y - p.y * q.x) }
+                "Floor" -> method { a -> val p = a.arg(1).ud<Vector2>("Vector2"); wrap(Vector2(floor(p.x), floor(p.y))) }
+                "Ceil" -> method { a -> val p = a.arg(1).ud<Vector2>("Vector2"); wrap(Vector2(ceil(p.x), ceil(p.y))) }
+                "Abs" -> method { a -> val p = a.arg(1).ud<Vector2>("Vector2"); wrap(Vector2(kotlin.math.abs(p.x), kotlin.math.abs(p.y))) }
+                "Sign" -> method { a -> val p = a.arg(1).ud<Vector2>("Vector2"); wrap(Vector2(sign(p.x), sign(p.y))) }
+                "Min" -> method { a -> var p = a.arg(1).ud<Vector2>("Vector2"); for (i in 2..a.narg()) { val q = a.arg(i).ud<Vector2>("Vector2"); p = Vector2(minOf(p.x, q.x), minOf(p.y, q.y)) }; wrap(p) }
+                "Max" -> method { a -> var p = a.arg(1).ud<Vector2>("Vector2"); for (i in 2..a.narg()) { val q = a.arg(i).ud<Vector2>("Vector2"); p = Vector2(maxOf(p.x, q.x), maxOf(p.y, q.y)) }; wrap(p) }
+                "Angle" -> method { a ->
+                    val p = a.arg(1).ud<Vector2>("Vector2"); val q = a.arg(2).ud<Vector2>("Vector2")
+                    val signed = a.arg(3).toboolean()
+                    val ang = kotlin.math.acos(p.unit.dot(q.unit).coerceIn(-1f, 1f))
+                    n(if (signed && p.x * q.y - p.y * q.x < 0f) -ang else ang)
+                }
+                "FuzzyEq" -> method { a -> val e = a.arg(3).optNum(1e-5f); LuaValue.valueOf((a.arg(1).ud<Vector2>("Vector2") - a.arg(2).ud<Vector2>("Vector2")).magnitude <= e) }
                 else -> null
             }
         }) {
@@ -143,7 +165,21 @@ object LuaTypes {
                     else -> wrap(a.ud<Vector2>("Vector2") * b.ud<Vector2>("Vector2"))
                 }
             })
-            set(LuaValue.DIV, fn2 { a, b -> wrap(a.ud<Vector2>("Vector2") / b.num()) })
+            set(LuaValue.DIV, fn2 { a, b ->
+                when {
+                    b.isnumber() -> wrap(a.ud<Vector2>("Vector2") / b.num())
+                    a.isnumber() -> { val v = b.ud<Vector2>("Vector2"); wrap(Vector2(a.num() / v.x, a.num() / v.y)) }
+                    else -> { val p = a.ud<Vector2>("Vector2"); val q = b.ud<Vector2>("Vector2"); wrap(Vector2(p.x / q.x, p.y / q.y)) }
+                }
+            })
+            set(LuaValue.valueOf("__idiv"), fn2 { a, b ->
+                val p = a.udOrNull<Vector2>(); val q = b.udOrNull<Vector2>()
+                when {
+                    p != null && q != null -> wrap(Vector2(floor(p.x / q.x), floor(p.y / q.y)))
+                    p != null -> wrap(Vector2(floor(p.x / b.num()), floor(p.y / b.num())))
+                    else -> wrap(Vector2(floor(a.num() / q!!.x), floor(a.num() / q.y)))
+                }
+            })
             set(LuaValue.UNM, fn1 { a -> wrap(-a.ud<Vector2>("Vector2")) })
         }
 
@@ -169,6 +205,12 @@ object LuaTypes {
                 "ToEulerAnglesYXZ", "ToOrientation", "toEulerAnglesYXZ" -> method { a -> val e = a.arg(1).ud<CFrame>("CFrame").toOrientation(); LuaValue.varargsOf(arrayOf(n(e.x), n(e.y), n(e.z))) }
                 "GetComponents", "components" -> method { a -> LuaValue.varargsOf(a.arg(1).ud<CFrame>("CFrame").components().map { n(it) }.toTypedArray()) }
                 "Orthonormalize" -> method { a -> wrap(a.arg(1).ud<CFrame>("CFrame").orthonormalize()) }
+                "ToEulerAngles" -> method { a -> val e = a.arg(1).ud<CFrame>("CFrame").toEulerXYZ(); LuaValue.varargsOf(arrayOf(n(e.x), n(e.y), n(e.z))) }
+                "FuzzyEq" -> method { a ->
+                    val p = a.arg(1).ud<CFrame>("CFrame").components(); val q = a.arg(2).ud<CFrame>("CFrame").components()
+                    val e = a.arg(3).optNum(1e-5f)
+                    LuaValue.valueOf(p.indices.all { kotlin.math.abs(p[it] - q[it]) <= e })
+                }
                 "ToAxisAngle" -> method { a ->
                     val q = a.arg(1).ud<CFrame>("CFrame").toQuaternion()
                     val ang = 2f * kotlin.math.acos(q[3].coerceIn(-1f, 1f))

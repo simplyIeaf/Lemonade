@@ -23,16 +23,16 @@ object ScriptExtras {
         "GuiService" to setOf("GetBrickCount", "ClearError", "GetClosestDialogToPosition", "GetClosestVisibleDialogToPosition", "ForceTenFootInterface",
             "GetAutoUIScaleHundredths", "GetEffectiveUIScaleHundredths", "BroadcastNotification", "DismissNotification", "AddCenterDialog"),
         "ContextActionService" to setOf("GetAllBoundActionInfo", "GetBoundActionInfo", "GetAllBoundCoreActionInfo", "GetBoundCoreActionInfo",
-            "GetCurrentLocalToolIcon", "BindActivate", "UnbindActivate", "BindCoreAction", "UnbindCoreAction"),
+            "GetCurrentLocalToolIcon", "BindActivate", "UnbindActivate", "BindCoreAction", "UnbindCoreAction", "BindCoreActionAtPriority", "FireActionButtonFoundSignal"),
         "Animator" to setOf("GetTrackByAnimationId"),
         "LogService" to setOf("Log", "Warn", "Error"),
         "TeleportService" to setOf("TeleportCancel", "TeleportReconnect", "TeleportSwitchServer", "GetThirdPartyTeleportInfo"),
+        "Path2D" to PathApi.methods,
+        "Path3D" to PathApi.methods,
         "VRService" to setOf("GetUserCFrameEnabled", "GetTouchpadMode", "SetTouchpadMode", "RequestNavigation", "IsVRAppBuild"),
     )
 
-    private val boundActions = HashMap<String, Int>()
-
-    fun handles(inst: Instance, name: String): Boolean = own.any { name in it.second && inst.isA(it.first) }
+    fun handles(inst: Instance, name: String): Boolean = own.any { name in it.second && inst.isA(it.first) } || EngineLibrary.handles(inst, name)
 
     private fun enumItem(type: String, name: String): LuaValue = LuaTypes.enumItem(type, name) ?: LuaValue.NIL
 
@@ -43,7 +43,9 @@ object ScriptExtras {
         return LuaValue.NONE
     }
 
-    fun call(rt: LuaRuntime, inst: Instance, name: String, a: Varargs): Varargs? {
+    fun call(api: InstanceApi, rt: LuaRuntime, inst: Instance, name: String, a: Varargs): Varargs? {
+        EngineLibrary.call(api, rt, inst, name, a)?.let { return it }
+        if (inst.className == "Path2D" || inst.className == "Path3D") PathApi.call(rt, inst, name, a)?.let { return it }
         val a2 = a.arg(2)
         when (name) {
             "PromptBundlePurchase" -> return finished(rt, inst, "PromptBundlePurchaseFinished", a, 2)
@@ -104,22 +106,32 @@ object ScriptExtras {
                     if (d.className != "Dialog") continue
                     val part = d.parent?.takeIf { it.isA("BasePart") } ?: d.parent?.findFirstChildWhichIsA("BasePart", true) ?: continue
                     val pos = com.leaf.lemonade.model.PartData.cframe(part).position
-                    val dist = (pos - p).length()
+                    val dist = (pos - p).magnitude
                     if (dist < bd) { bd = dist; best = d }
                 }
                 return rt.wrap(best)
             }
             "GetAutoUIScaleHundredths", "GetEffectiveUIScaleHundredths" -> return LuaValue.valueOf(100.0)
 
-            "GetAllBoundActionInfo", "GetAllBoundCoreActionInfo" -> return LuaTable()
-            "GetBoundActionInfo", "GetBoundCoreActionInfo" -> return LuaTable().also {
-                it.set("stackOrder", LuaValue.valueOf(0.0)); it.set("priorityLevel", LuaValue.valueOf(2000.0))
-                it.set("createTouchButton", LuaValue.FALSE); it.set("inputTypes", LuaTable()); it.set("description", ""); it.set("title", ""); it.set("image", "")
-            }
+            "GetAllBoundActionInfo" -> return rt.play?.contextActions?.allInfo() ?: LuaTable()
+            "GetBoundActionInfo" -> return rt.play?.contextActions?.get(a2.tojstring())?.let { rt.play!!.contextActions.info(it) } ?: LuaTable()
+            "GetAllBoundCoreActionInfo" -> return rt.play?.contextActions?.allCoreInfo() ?: LuaTable()
+            "GetBoundCoreActionInfo" -> return rt.play?.contextActions?.getCore(a2.tojstring())?.let { rt.play!!.contextActions.info(it) } ?: LuaTable()
             "GetCurrentLocalToolIcon" -> return LuaValue.NIL
-            "BindActivate", "UnbindActivate", "BindCoreAction", "UnbindCoreAction" -> return LuaValue.NONE
+            "BindActivate", "UnbindActivate", "FireActionButtonFoundSignal" -> return LuaValue.NONE
+            "BindCoreAction", "BindCoreActionAtPriority" -> { rt.play?.contextActions?.bind(a, name == "BindCoreActionAtPriority", true); return LuaValue.NONE }
+            "UnbindCoreAction" -> { rt.play?.contextActions?.unbindCore(a2.tojstring()); return LuaValue.NONE }
 
-            "GetTrackByAnimationId" -> return LuaValue.NIL
+            "GetTrackByAnimationId" -> {
+                val id = a2.tojstring()
+                val tracks = api.animatorCall(inst, "GetPlayingAnimationTracks", LuaValue.NONE)
+                if (tracks is LuaTable) for (i in 1..tracks.length()) {
+                    val t = tracks.get(i)
+                    val an = t.get("Animation").udOrNull<Instance>()
+                    if (an != null && an["AnimationId"]?.toString() == id) return t
+                }
+                return LuaValue.NIL
+            }
 
             "Log", "Warn", "Error" -> {
                 val msg = (1..a.narg()).joinToString(" ") { a.arg(it).tojstring() }

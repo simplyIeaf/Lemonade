@@ -65,6 +65,7 @@ object LuaMoreTypes {
     private fun i16(v: Int): Int = v.toShort().toInt()
 
     fun register() {
+        PathApi.register()
         LuaTypes.meta(Vector3int16::class.java, "Vector3int16", { o, k ->
             val v = o as Vector3int16
             when (k) { "X" -> n(v.x); "Y" -> n(v.y); "Z" -> n(v.z); else -> null }
@@ -149,6 +150,7 @@ object LuaMoreTypes {
     }
 
     fun install(g: LuaTable) {
+        PathApi.install(g)
         fun lib(name: String, build: LuaTable.() -> Unit) { g.set(name, LuaTable().apply(build)) }
 
         lib("Vector3int16") {

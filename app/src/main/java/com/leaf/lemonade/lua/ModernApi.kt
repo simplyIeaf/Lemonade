@@ -455,6 +455,6 @@ object ModernApi {
                 return tableOf(listOf(g))
             }
         }
-        return ScriptExtras.call(rt, inst, name, a)
+        return ScriptExtras.call(this, rt, inst, name, a)
     }
 }

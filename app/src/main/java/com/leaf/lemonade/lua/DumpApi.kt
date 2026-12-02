@@ -10,6 +10,8 @@ import com.leaf.lemonade.model.Enums
 import com.leaf.lemonade.model.UDim2
 import com.leaf.lemonade.model.Vector2
 import com.leaf.lemonade.model.Vector3
+import com.leaf.lemonade.core.OutputLog
+import com.leaf.lemonade.model.Instance
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -128,6 +130,37 @@ object DumpApi {
             }
             else -> LuaValue.NIL
         }
+    }
+
+    private val stubStore = java.util.WeakHashMap<Instance, HashMap<String, LuaValue>>()
+    private val warnedStubs = HashSet<String>()
+    val gaps = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    fun gap(kind: String, cls: String, member: String) {
+        val key = "$kind $cls.$member"
+        if (gaps.merge(key, 1, Int::plus) == 1) android.util.Log.i("LemonadeGaps", key)
+    }
+
+    fun stubbedValue(inst: Instance, key: String): LuaValue? = synchronized(stubStore) { stubStore[inst]?.get(key) }
+
+    fun isReadOnly(p: JSONObject): Boolean {
+        val tags = p.optJSONArray("Tags") ?: return false
+        for (i in 0 until tags.length()) if (tags.opt(i) == "ReadOnly") return true
+        return false
+    }
+
+    fun storeStub(inst: Instance, key: String, v: LuaValue): Boolean {
+        val old = synchronized(stubStore) {
+            val m = stubStore.getOrPut(inst) { HashMap() }
+            val prev = m[key]
+            m[key] = v
+            prev
+        }
+        return old == null || !old.raweq(v)
+    }
+
+    fun warnStubOnce(cls: String, member: String) {
+        if (synchronized(warnedStubs) { warnedStubs.add("$cls.$member") }) OutputLog.warn("Lemonade: $cls.$member is a stub (it does nothing here)")
     }
 
     fun methodResult(m: JSONObject): Varargs {

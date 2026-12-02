@@ -166,21 +166,25 @@ object RobloxServices {
             "AwardBadge" -> { OutputLog.info("Badge award (simulated)"); LuaValue.TRUE }
             // ------------------------------------------------ UserInputService
             "GetMouseLocation" -> LuaTypes.wrap(play?.lastTouchDp ?: studio.lastEditPointer ?: Vector2(0f, 0f))
-            "IsKeyDown", "IsMouseButtonPressed" -> LuaValue.FALSE
+            "IsKeyDown" -> LuaValue.valueOf(a.arg(2).udOrNull<EnumItemV>()?.name?.let { it in (play?.keysDown ?: emptySet<String>()) } ?: false)
+            "IsMouseButtonPressed" -> LuaValue.FALSE
             "GetFocusedTextBox" -> LuaValue.NIL
-            "GetKeysPressed", "GetConnectedGamepads" -> LuaTable()
+            "GetKeysPressed" -> LuaTable().also { t -> play?.keysDown?.forEach { k -> t.insert(0, LuaTable().apply { set("KeyCode", LuaTypes.enumItem("KeyCode", k) ?: LuaValue.NIL); set("UserInputType", LuaTypes.enumItem("UserInputType", "Keyboard") ?: LuaValue.NIL); set("UserInputState", LuaTypes.enumItem("UserInputState", "Begin") ?: LuaValue.NIL) }) } }
+            "GetConnectedGamepads" -> LuaTable()
             "GetLastInputType" -> LuaTypes.wrap(EnumItemV("UserInputType", "Touch", 7))
             // ------------------------------------------------ ContextActionService
             "BindAction", "BindActionAtPriority" -> {
-                val fnIdx = 3
-                val touch = a.arg(4).toboolean()
-                play?.bindAction(a2.checkjstring(), a.arg(fnIdx).checkfunction(), touch)
+                val ca = play?.contextActions ?: return LuaValue.NONE
+                val b = ca.bind(a, name == "BindActionAtPriority")
+                play?.bindAction(b)
                 LuaValue.NONE
             }
-            "UnbindAction" -> { play?.unbindAction(a2.checkjstring()); LuaValue.NONE }
-            "UnbindAllActions" -> { play?.unbindAll(); LuaValue.NONE }
-            "SetTitle" -> { play?.setActionTitle(a2.checkjstring(), a.arg(3).tojstring()); LuaValue.NONE }
-            "SetImage", "SetPosition", "SetDescription" -> LuaValue.NONE
+            "UnbindAction" -> { play?.contextActions?.unbind(a2.checkjstring()); play?.unbindAction(a2.checkjstring()); LuaValue.NONE }
+            "UnbindAllActions" -> { play?.contextActions?.unbindAll(); play?.unbindAll(); LuaValue.NONE }
+            "SetTitle" -> { play?.contextActions?.get(a2.checkjstring())?.title = a.arg(3).tojstring(); play?.setActionTitle(a2.checkjstring(), a.arg(3).tojstring()); LuaValue.NONE }
+            "SetImage" -> { play?.contextActions?.get(a2.checkjstring())?.image = a.arg(3).tojstring(); LuaValue.NONE }
+            "SetDescription" -> { play?.contextActions?.get(a2.checkjstring())?.description = a.arg(3).tojstring(); LuaValue.NONE }
+            "SetPosition" -> { play?.contextActions?.get(a2.checkjstring())?.position = a.arg(3); LuaValue.NONE }
             "GetButton" -> LuaValue.NIL
             // ------------------------------------------------ StarterGui
             "SetCore" -> {
