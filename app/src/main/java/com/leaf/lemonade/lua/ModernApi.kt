@@ -140,7 +140,7 @@ object ModernApi {
 
     fun handles(inst: Instance, name: String): Boolean {
         if (aliases.any { it.second == name && inst.isA(it.first) }) return true
-        return own.any { name in it.second && inst.isA(it.first) }
+        return own.any { name in it.second && inst.isA(it.first) } || ScriptExtras.handles(inst, name)
     }
 
     private fun tableOf(items: List<LuaValue>): LuaTable = LuaTable().also { t -> items.forEach { t.insert(0, it) } }
@@ -455,6 +455,6 @@ object ModernApi {
                 return tableOf(listOf(g))
             }
         }
-        return null
+        return ScriptExtras.call(rt, inst, name, a)
     }
 }

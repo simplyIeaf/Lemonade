@@ -36,12 +36,25 @@ fn me<T>(r: mlua::Result<T>) -> R<T> {
     r.map_err(|e| errmsg(&e))
 }
 
+fn strip_internal_frames(s: &str) -> String {
+    if !s.contains("stack traceback:") {
+        return s.to_string();
+    }
+    s.lines()
+        .filter(|l| {
+            let t = l.trim_start().trim_start_matches('=');
+            !(t.starts_with("prelude:") || t.starts_with("require:"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn errmsg(e: &Error) -> String {
     match e {
-        Error::RuntimeError(s) => s.clone(),
+        Error::RuntimeError(s) => strip_internal_frames(s),
         Error::SyntaxError { message, .. } => message.clone(),
         Error::CallbackError { cause, .. } => errmsg(cause),
-        other => other.to_string(),
+        other => strip_internal_frames(&other.to_string()),
     }
 }
 
@@ -126,15 +139,23 @@ impl UserData for KUd {
 }
 
 fn where_prefix(lua: &Lua) -> String {
-    lua.inspect_stack(1, |d| {
-        let src = d.source();
-        let name = src.short_src.map(|s| s.to_string()).unwrap_or_default();
-        match d.current_line() {
-            Some(l) if !name.is_empty() => format!("{}:{}: ", name, l),
-            _ => String::new(),
+    for level in 1..40 {
+        let found = lua.inspect_stack(level, |d| {
+            let src = d.source();
+            let name = src.short_src.map(|s| s.to_string()).unwrap_or_default();
+            let internal = name.is_empty() || name == "prelude" || name == "require" || name.starts_with('[');
+            match d.current_line() {
+                Some(l) if !internal => Some(format!("{}:{}: ", name, l)),
+                _ => None,
+            }
+        });
+        match found {
+            Some(Some(prefix)) => return prefix,
+            Some(None) => continue,
+            None => break,
         }
-    })
-    .unwrap_or_default()
+    }
+    String::new()
 }
 
 fn meta_dispatch(lua: &Lua, op: i32, args: MultiValue) -> mlua::Result<MultiValue> {

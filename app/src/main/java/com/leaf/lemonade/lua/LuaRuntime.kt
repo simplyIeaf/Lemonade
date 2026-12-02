@@ -317,7 +317,13 @@ class LuaRuntime(val studio: Studio, val dm: DataModel, val isPlay: Boolean) {
     }
 
     /** Luau keeps the "=" chunk-name prefix in messages; strip it so errors read "Workspace.Script:3: ...". */
-    fun cleanError(m: String) = m.replace(Regex("(^|\\s)=(?=[^=:\\n]+:\\d+)"), "$1")
+    private val internalFrame = Regex("^\\s*(?:=)?(?:prelude|require):\\d+:.*$")
+
+    fun cleanError(m: String): String {
+        val named = m.replace(Regex("(^|\\s)=(?=[^=:\\n]+:\\d+)"), "$1")
+        if (!named.contains("stack traceback:")) return named
+        return named.lineSequence().filter { !internalFrame.matches(it) }.joinToString("\n")
+    }
 
     var replay = false
 
